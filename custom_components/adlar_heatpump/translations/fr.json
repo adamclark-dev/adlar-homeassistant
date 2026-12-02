@@ -1,0 +1,1174 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connecter votre pompe à chaleur Adlar",
+        "description": "Saisissez les informations de connexion Tuya locale. La connexion est testée avant l'ajout de la pompe à chaleur.",
+        "data": {
+          "host": "Hôte",
+          "device_id": "ID de l'appareil",
+          "local_key": "Clé locale",
+          "model": "Modèle"
+        },
+        "data_description": {
+          "host": "Adresse IP de la pompe à chaleur sur votre réseau local (un bail DHCP fixe est recommandé).",
+          "device_id": "ID de l'appareil Tuya (depuis la plateforme Tuya IoT ou l'assistant tinytuya).",
+          "local_key": "Clé locale Tuya de l'appareil.",
+          "model": "Modèle de pompe à chaleur."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Avancé",
+            "data": {
+              "protocol_version": "Version du protocole"
+            },
+            "data_description": {
+              "protocol_version": "Version du protocole local Tuya. Auto essaie d'abord la version habituelle du modèle, puis 3.3, 3.4 et 3.5."
+            }
+          }
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigurer la connexion de la pompe à chaleur",
+        "description": "Mettez à jour les informations de connexion. La connexion est testée avant l'enregistrement.",
+        "data": {
+          "host": "Hôte",
+          "local_key": "Clé locale",
+          "model": "Modèle"
+        },
+        "data_description": {
+          "host": "Adresse IP de la pompe à chaleur sur votre réseau local (un bail DHCP fixe est recommandé).",
+          "local_key": "Clé locale Tuya de l'appareil.",
+          "model": "Modèle de pompe à chaleur."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Avancé",
+            "data": {
+              "protocol_version": "Version du protocole"
+            },
+            "data_description": {
+              "protocol_version": "Version du protocole local Tuya. Auto essaie d'abord la version habituelle du modèle, puis 3.3, 3.4 et 3.5."
+            }
+          }
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossible de se connecter à l'appareil. Vérifiez l'adresse IP et qu'aucune autre application ne garde une connexion locale ouverte.",
+      "invalid_key": "L'appareil a répondu, mais la réponse n'a pas pu être déchiffrée. Vérifiez la clé locale et la version du protocole.",
+      "model_mismatch": "L'appareil ne fournit pas les points de données du modèle sélectionné.",
+      "unknown": "Erreur inattendue"
+    },
+    "abort": {
+      "already_configured": "Cette pompe à chaleur est déjà configurée.",
+      "reconfigure_successful": "La connexion a été mise à jour.",
+      "unique_id_mismatch": "Il s'agit d'un autre appareil que celui configuré."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options de la pompe à chaleur",
+        "sections": {
+          "connection": {
+            "name": "Connexion",
+            "data": {
+              "heartbeat_interval": "Intervalle de heartbeat"
+            },
+            "data_description": {
+              "heartbeat_interval": "Secondes entre les messages keep-alive sur la connexion locale."
+            }
+          },
+          "sources": {
+            "name": "Entités sources",
+            "description": "Entités Home Assistant qui fournissent des mesures externes aux fonctions intelligentes.",
+            "data": {
+              "indoor_temperature_entity": "Température intérieure",
+              "outdoor_temperature_entity": "Température extérieure",
+              "power_entity": "Puissance de la pompe à chaleur (W)",
+              "flow_entity": "Débit d'eau",
+              "wind_speed_entity": "Vitesse du vent",
+              "solar_power_entity": "Puissance des panneaux solaires (W)",
+              "solar_radiation_entity": "Rayonnement solaire (W/m²)",
+              "electricity_price_entity": "Prix de l'électricité"
+            },
+            "data_description": {
+              "indoor_temperature_entity": "Capteur de température ambiante utilisé par le contrôle adaptatif et le modèle du bâtiment (remplace le flow « envoyer la température intérieure »).",
+              "outdoor_temperature_entity": "Température extérieure facultative ; préférée au capteur ambiant de la pompe à chaleur tant qu'elle a été transmise au cours de la dernière heure.",
+              "power_entity": "Compteur de puissance externe facultatif de la pompe à chaleur ; utilisé pour l'énergie, le coût et le COP. Les kW sont convertis.",
+              "flow_entity": "Débitmètre facultatif (L/min) ; les m³/h sont convertis.",
+              "wind_speed_entity": "Vitesse du vent facultative pour la correction du vent ; les m/s et autres unités sont convertis en km/h.",
+              "solar_power_entity": "Production photovoltaïque facultative, convertie en rayonnement solaire à l'aide de la taille des panneaux solaires.",
+              "solar_radiation_entity": "Capteur de rayonnement global facultatif pour le modèle du bâtiment.",
+              "electricity_price_entity": "Capteur de prix day-ahead (Nord Pool, ENTSO-e, style Tibber ou attributs de liste de prix génériques) ; sinon, seul l'état est utilisé comme prix actuel."
+            }
+          },
+          "cop": {
+            "name": "Calcul du COP",
+            "data": {
+              "cop_calculation_enabled": "Activer le calcul du COP",
+              "cop_calculation_method": "Méthode de calcul du COP",
+              "cop_outlier_detection_enabled": "Activer la détection des valeurs aberrantes du COP",
+              "cop_min_threshold": "COP minimum valide",
+              "cop_max_threshold": "COP maximum valide"
+            },
+            "data_description": {
+              "cop_calculation_enabled": "Activer le calcul automatique du COP (efficacité) en utilisant les sources de données disponibles",
+              "cop_calculation_method": "Remplacer la méthode de calcul (Auto utilise les meilleures données disponibles). Les 6 méthodes : Thermique direct (±5%), Module de puissance (±8%), Circuit frigorifique (±12%), Estimation de Carnot (±15%), Corrélation de vanne (±20%), Différence de température (±30%)",
+              "cop_outlier_detection_enabled": "Détecter et signaler les valeurs COP irréalistes pouvant indiquer des dysfonctionnements de capteur",
+              "cop_min_threshold": "Les valeurs COP inférieures à ce seuil seront signalées comme aberrantes",
+              "cop_max_threshold": "Les valeurs COP supérieures à ce seuil seront signalées comme aberrantes"
+            }
+          },
+          "adaptive": {
+            "name": "Contrôle adaptatif",
+            "description": "Température d'eau recommandée à partir de la température intérieure (régulation PI, coast, pondération).",
+            "data": {
+              "adaptive_control_enabled": "Contrôle adaptatif activé",
+              "adaptive_control_mode": "Mode de régulation",
+              "adaptive_min_setpoint": "Température d'eau la plus basse recommandée",
+              "adaptive_max_setpoint": "Température d'eau la plus haute recommandée",
+              "adaptive_curve_fixed": "Copier une fois dans la courbe de l'app",
+              "adaptive_curve_at_minus15": "Courbe de l'app : eau à −15 °C extérieur",
+              "adaptive_curve_at_plus15": "Courbe de l'app : eau à +15 °C extérieur",
+              "adaptive_pos_kp": "Kp : degrés d'eau par degré intérieur (K/K)",
+              "adaptive_pos_ti": "Ti : temps d'intégration (heures)",
+              "adaptive_pi_kp": "Kp : gain proportionnel",
+              "adaptive_pi_ki": "Ki : gain intégral",
+              "adaptive_pi_deadband": "Zone morte sans modèle de bâtiment (°C)",
+              "adaptive_coast_enabled": "Coast activé",
+              "adaptive_cooldown_offset": "Coast : recommandation sous la température d'eau",
+              "adaptive_cooldown_hysteresis": "Coast : seuil de démarrage au-dessus du souhaité",
+              "adaptive_cooldown_strength": "Coast : part dans la recommandation (0,60–0,95)",
+              "priority_comfort": "Confort",
+              "priority_efficiency": "Efficacité",
+              "priority_cost": "Coût",
+              "priority_thermal": "Modèle du bâtiment — Classique uniquement"
+            },
+            "data_description": {
+              "adaptive_control_enabled": "Calcule toutes les 5 minutes une température d'eau recommandée (capteurs Consigne recommandée / Température cible simulée et événement temperature_adjustment_recommended). La consigne elle-même ne change que si « Appliquer la consigne adaptative » est activé. Identique à l'interrupteur Contrôle adaptatif.",
+              "adaptive_control_mode": "Mode de calcul de la recommandation. Classique : un petit pas vers le haut ou le bas toutes les 5 minutes ; les pas s'additionnent. Positionnel : la recommandation suit une courbe de chauffe, corrigée selon la température intérieure, et reste donc stable. Radiateurs et Plancher chauffant utilisent des réglages fixes, sans coast ; Manuel utilise les groupes 'réglage fin (Positionnel – Manuel)' et 'coast'. Choisissez Positionnel si un flow applique la recommandation et que la consigne dérive ou oscille en Classique. Tuya : la pompe à chaleur ne conserve une nouvelle consigne que si la courbe de chauffe est sur OFF. Par défaut : Classique.",
+              "adaptive_min_setpoint": "La recommandation ne descend jamais sous cette valeur. Alignez-la sur P111 de la pompe à chaleur (réglage d'usine 18 °C). Plage 15–30 °C. Par défaut : 18 °C.",
+              "adaptive_max_setpoint": "La recommandation ne dépasse jamais cette valeur. Au moins 2 °C au-dessus de la valeur la plus basse. Avec un plancher chauffant : gardez 3 °C de marge au-dessus de la valeur la plus haute de votre courbe, pour le temps froid. Plage 25–65 °C. Par défaut : 65 °C.",
+              "adaptive_curve_fixed": "Copie une seule fois une courbe de chauffe fixe de la pompe à chaleur (H1–H8, L1–L8) dans les deux valeurs de la courbe de l'app. Ce champ revient ensuite à « — » ; rouvrez les options pour voir les nouvelles valeurs.",
+              "adaptive_curve_at_minus15": "La courbe de l'app est une droite passant par cette valeur et celle à +15 °C. Remplie lors du choix Radiateurs (50) ou Plancher chauffant (35), tant que vous n'avez pas modifié la valeur vous-même. Trop froid par gel : 1–2 °C de plus. Plage 20–65 °C. Par défaut : 45 °C.",
+              "adaptive_curve_at_plus15": "Remplie lors du choix Radiateurs (35) ou Plancher chauffant (27), tant que vous n'avez pas modifié la valeur vous-même. Trop froid par temps doux : 1–2 °C de plus. Plage 15–50 °C. Par défaut : 30 °C.",
+              "adaptive_pos_kp": "La recommandation monte d'autant de degrés par degré manquant à l'intérieur. Plus élevé réagit plus vite, mais de façon moins stable. Radiateurs et Plancher chauffant utilisent toujours 3. Plage 1–8. Par défaut : 3.",
+              "adaptive_pos_ti": "Vitesse à laquelle un écart intérieur persistant est corrigé ; plus court est plus rapide. Radiateurs utilisent 3 heures, Plancher chauffant 6 heures. Plage 1–12. Par défaut : 3.",
+              "adaptive_pi_kp": "Intensité de la réaction de la recommandation à un écart intérieur. Plus élevé réagit plus vite, avec un risque de dépassement. À modifier seulement si vous connaissez la régulation PI. Plage 0,5–10. Par défaut : 5,0.",
+              "adaptive_pi_ki": "Intensité de la correction d'un écart intérieur persistant. À modifier seulement si vous connaissez la régulation PI. Plage 0,1–5. Par défaut : 1,5.",
+              "adaptive_pi_deadband": "Dans cet écart par rapport à la température intérieure souhaitée, la recommandation ne change pas. Ne compte que si « Activer l'apprentissage du modèle de bâtiment » est désactivé ; avec le modèle de bâtiment activé, l'app calcule la zone morte à partir des pertes thermiques (0,3–0,8 °C). Plage 0,1–1,0 °C. Par défaut : 0,3 °C.",
+              "adaptive_coast_enabled": "Lorsqu'il fait trop chaud à l'intérieur, le coast place la recommandation sous la température d'eau actuelle, pour que le compresseur reste arrêté et que la maison se refroidisse d'elle-même. S'applique à Classique et Positionnel – Manuel ; Radiateurs et Plancher chauffant n'utilisent pas le coast. Par défaut : activé.",
+              "adaptive_cooldown_offset": "Pendant le coast, la recommandation est inférieure d'autant de degrés à la température d'eau actuelle. Plage 0,5–5 °C. Par défaut : 1 °C.",
+              "adaptive_cooldown_hysteresis": "Le coast démarre lorsqu'il fait à l'intérieur autant de degrés de plus que souhaité, deux cycles de suite et sans baisse. Il s'arrête lorsque l'écart passe sous la moitié de cette valeur, ou plus tôt si la pièce refroidit et que le coast n'a plus guère d'effet. Plage 0,1–1,0 °C. Par défaut : 0,3 °C.",
+              "adaptive_cooldown_strength": "Poids du coast face aux autres composantes de la recommandation. Plus élevé : le coast domine. Par défaut : 0,80.",
+              "priority_comfort": "Poids de la régulation sur la température intérieure. Le mode Positionnel régule toujours sur la température intérieure ; cette valeur y détermine la marge laissée à l'efficacité et au coût pour décaler la température intérieure visée : une valeur plus basse leur laisse plus de marge. Les quatre valeurs sont ramenées ensemble à 100%. Par défaut : 50%.",
+              "priority_efficiency": "Poids d'un COP plus élevé. En Positionnel, cela décale seulement la température intérieure visée, d'au plus 1,5 °C avec le coût. Par défaut : 15%.",
+              "priority_cost": "Poids d'un prix d'électricité bas. Temporairement plus fort en cas de prix élevés (15% → 45%). En Positionnel, cela décale seulement la température intérieure visée, d'au plus 1,5 °C avec l'efficacité. Par défaut : 15%.",
+              "priority_thermal": "Poids de la prévision du modèle du bâtiment. Compte seulement à partir d'une fiabilité de 50%. 0 = désactivé. Plage 0–50%. Par défaut : 20%."
+            }
+          },
+          "building_model": {
+            "name": "Modèle du bâtiment",
+            "description": "Apprend les propriétés thermiques de votre maison.",
+            "data": {
+              "building_model_enabled": "Activer l'apprentissage du modèle de bâtiment",
+              "building_model_forgetting_factor": "Apprentissage : facteur d'oubli",
+              "building_profile": "Type de bâtiment",
+              "building_model_emitter_type": "Système d'émission",
+              "building_model_buffer_volume": "Ballon tampon",
+              "enable_dynamic_pint": "Gains internes dynamiques"
+            },
+            "data_description": {
+              "building_model_enabled": "Apprenez les propriétés thermiques de votre maison (masse thermique, perte de chaleur, gain solaire). Permet les prédictions de température et améliore la précision du contrôle au fil du temps.",
+              "building_model_forgetting_factor": "⚠️ Avancé : Vitesse d'adaptation du modèle aux changements. Plus haut = plus stable, meilleure confiance. NE PAS modifier sauf problèmes d'apprentissage spécifiques. Plage 0.9985–0.9995. Par défaut : 0.999. Prend effet immédiatement ; le modèle appris est conservé.",
+              "building_profile": "C = Masse thermique (kWh/°C), UA = Perte chaleur (kW/°C), τ = Constante temps (heures). Sélectionner selon construction. Modèle s'adapte.",
+              "building_model_emitter_type": "Valeur initiale du retard d'émission : le temps entre la chaleur fournie par la pompe à chaleur et la chaleur qui atteint la pièce. Radiateurs 30 min, plancher chauffant 180 min. Automatique utilise le mode de régulation (Positionnel – Radiateurs/Plancher chauffant), sinon le mode de la pompe à chaleur s'il distingue plancher et radiateurs. Le modèle du bâtiment apprend ensuite lui-même le retard réel (après environ 3 jours).",
+              "building_model_buffer_volume": "Volume d'un ballon tampon entre la pompe à chaleur et les émetteurs, en litres. 0 = pas de ballon tampon. Chaque litre ajoute 1 minute à la valeur initiale du retard d'émission. Le modèle du bâtiment apprend ensuite lui-même le retard réel.",
+              "enable_dynamic_pint": "Tient compte de la chaleur des personnes, de la cuisine et des appareils, variable selon l'heure de la journée. Prend effet après « Réinitialiser le modèle du bâtiment »."
+            }
+          },
+          "insights": {
+            "name": "Aperçus du bâtiment",
+            "data": {
+              "building_insights_enabled": "Activer les aperçus du bâtiment",
+              "insights_min_confidence": "Confiance minimale"
+            },
+            "data_description": {
+              "building_insights_enabled": "Analyse le modèle du bâtiment appris et affiche des recommandations. Nécessite l'apprentissage du modèle du bâtiment.",
+              "insights_min_confidence": "N'afficher les aperçus que lorsque la confiance du modèle du bâtiment dépasse ce seuil (70 % ≈ 24–48 heures d'apprentissage)."
+            }
+          },
+          "weather_forecast": {
+            "name": "Prévisions météo",
+            "data": {
+              "enable_weather_forecast": "Activer les prévisions météo",
+              "forecast_location_lat": "Localisation : latitude",
+              "forecast_location_lon": "Localisation : longitude"
+            },
+            "data_description": {
+              "enable_weather_forecast": "Récupère les prévisions Open-Meteo (gratuites, sans compte) pour les capteurs de conseil de prévision, de délai optimal et de correction du COP ; également utilisées en secours pour le vent, la température et le rayonnement solaire. Nécessite le contrôle adaptatif.",
+              "forecast_location_lat": "Latitude pour les prévisions météo. Par défaut, l'emplacement du domicile dans Home Assistant.",
+              "forecast_location_lon": "Longitude pour les prévisions météo. Par défaut, l'emplacement du domicile dans Home Assistant."
+            }
+          },
+          "pricing": {
+            "name": "Prix de l'énergie",
+            "data": {
+              "price_optimizer_enabled": "Activer l'optimisation des prix",
+              "price_calculation_mode": "Mode de calcul du prix",
+              "supplier_fee_inc_vat": "Frais fournisseur par kWh (TTC)",
+              "electricity_tax_inc_vat": "Taxe sur l'énergie par kWh (TTC)",
+              "vat_percentage": "Pourcentage de TVA",
+              "price_threshold_mode": "Seuils de prix",
+              "price_threshold_very_low": "Seuil de prix très bas",
+              "price_threshold_low": "Seuil de prix bas",
+              "price_threshold_normal": "Seuil de prix normal",
+              "price_threshold_high": "Seuil de prix élevé",
+              "price_max_preheat_offset": "Décalage de préchauffage max.",
+              "daily_cost_threshold": "Seuil d'alerte de coût quotidien",
+              "adaptive_price_block_hours": "Taille du bloc de prix",
+              "adaptive_price_warning_hours": "Délai d'avertissement de bloc coûteux",
+              "adaptive_price_trend_hours": "Fenêtre d'analyse de la tendance des prix"
+            },
+            "data_description": {
+              "price_optimizer_enabled": "Optimise le chauffage selon les prix de l'énergie day-ahead provenant de l'entité source du prix de l'électricité (ou de l'action set_energy_prices). Préchauffe lorsque les prix sont bas, réduit lorsqu'ils sont élevés. Nécessite un contrat d'énergie dynamique.",
+              "price_calculation_mode": "Marché : prix spot + TVA. Marché+: ajoute frais fournisseur. All-in : ajoute taxe énergie (coût complet).",
+              "supplier_fee_inc_vat": "Frais de fournisseur/négoce par kWh, TVA comprise (dans votre devise).",
+              "electricity_tax_inc_vat": "Taxe sur l'énergie par kWh, TVA comprise (dans votre devise).",
+              "vat_percentage": "Pourcentage de TVA appliqué au prix du marché. Pays-Bas : 21% (standard), 9% (taux réduit pour certaines situations).",
+              "price_threshold_mode": "Automatique : parmi les heures de 12 heures avant à 12 heures après, les 10% les moins chères comptent comme 'très bas', les 20% suivantes comme 'bas', les 10% les plus chères comme 'très élevé' et les 20% en dessous comme 'élevé'. Avec moins de 12 prix connus, les montants fixes s'appliquent ; avec moins de €0,03/kWh d'écart, chaque heure compte comme 'normal'. Fixe : les quatre montants ci-dessous.",
+              "price_threshold_very_low": "Prix maximum considéré comme 'très bas' pour préchauffage maximum (+1.5°C). Prix du marché hors TVA et frais, utilisé uniquement avec 'Fixe'. Par défaut : €0.04/kWh",
+              "price_threshold_low": "Prix maximum considéré comme 'bas' pour préchauffage modéré (+0.75°C). Prix du marché hors TVA et frais, utilisé uniquement avec 'Fixe'. Par défaut : €0.06/kWh",
+              "price_threshold_normal": "Prix maximum considéré comme 'normal' pour maintenir la température (ajustement 0°C). Prix du marché hors TVA et frais, utilisé uniquement avec 'Fixe'. Par défaut : €0.10/kWh",
+              "price_threshold_high": "Prix maximum considéré comme 'élevé' avant réduction 'très élevé' (-1.0°C). Prix du marché hors TVA et frais, utilisé uniquement avec 'Fixe'. Par défaut : €0.12/kWh",
+              "price_max_preheat_offset": "Augmentation maximale de température pendant les périodes de prix très bas. Par défaut : 1.5°C",
+              "daily_cost_threshold": "Déclenche l'événement daily_cost_threshold lorsque le coût énergétique quotidien dépasse ce montant (dans votre devise).",
+              "adaptive_price_block_hours": "Taille des blocs les moins chers/les plus chers pour la planification day-ahead (événement cheapest_block_started, capteur du bloc le moins cher). Par défaut : 4 heures.",
+              "adaptive_price_warning_hours": "Déclenche l'événement expensive_block_approaching autant d'heures avant le début d'un bloc coûteux. Par défaut : 2 heures.",
+              "adaptive_price_trend_hours": "Nombre d'heures futures analysées pour l'événement price_trend_changed (hausse/baisse/stable). Par défaut : 6 heures."
+            }
+          },
+          "cop_optimizer": {
+            "name": "Optimisation du COP",
+            "data": {
+              "cop_optimizer_enabled": "Activer l'optimisation COP",
+              "cop_min_acceptable": "COP minimum acceptable",
+              "cop_target": "COP cible",
+              "cop_strategy": "Stratégie d'optimisation"
+            },
+            "data_description": {
+              "cop_optimizer_enabled": "Optimisez la température d'alimentation pour une efficacité maximale basée sur les données COP historiques. Apprend les paramètres optimaux pour chaque température extérieure. Économies estimées : €200-300/an. ⚠️ Prérequis : Le calcul COP doit être activé.",
+              "cop_min_acceptable": "Déclencher l'optimisation lorsque le COP descend en dessous de cette valeur. Par défaut : 2.5",
+              "cop_target": "Efficacité cible à viser. Le système essaiera d'améliorer le COP vers cette valeur. Par défaut : 3.5",
+              "cop_strategy": "Comment optimiser de manière agressive. Conservateur = ajustements lents et sûrs, Équilibré = modéré (recommandé), Agressif = ajustements rapides expérimentaux."
+            }
+          },
+          "wind": {
+            "name": "Correction du vent",
+            "data": {
+              "wind_correction_enabled": "Activer la correction du vent",
+              "wind_max_correction": "Correction de température maximale (°C)"
+            },
+            "data_description": {
+              "wind_correction_enabled": "Ajuste la température cible en fonction de la vitesse du vent pour compenser l'augmentation des pertes de chaleur.",
+              "wind_max_correction": "Augmentation maximale de la température cible due au vent. Empêche les corrections excessives pendant les tempêtes."
+            }
+          },
+          "solar": {
+            "name": "Rayonnement solaire",
+            "data": {
+              "solar_panel_wp": "Taille du système solaire (Wp)",
+              "solar_panel_efficiency": "Facteur d'efficacité des panneaux solaires"
+            },
+            "data_description": {
+              "solar_panel_wp": "Puissance crête totale de votre système solaire en Wp. Ex : 6000 pour un système de 6 kWp.",
+              "solar_panel_efficiency": "Efficacité réelle par rapport aux conditions STC. La valeur par défaut de 0,85 tient compte de la température, de l'ombrage et des pertes de l'onduleur."
+            }
+          },
+          "energy": {
+            "name": "Suivi de l'énergie",
+            "data": {
+              "daily_consumption_threshold_kwh": "Seuil d'alerte de consommation quotidienne",
+              "power_thresholds": "Seuils d'alerte de puissance (W)"
+            },
+            "data_description": {
+              "daily_consumption_threshold_kwh": "Déclenche l'événement daily_consumption_threshold une fois par jour lorsque la consommation mesurée dépasse cette valeur (kWh).",
+              "power_thresholds": "Valeurs de puissance en W séparées par des virgules, par ex. 1500, 3000. L'événement power_threshold_exceeded se déclenche une fois lorsque la puissance mesurée dépasse un seuil (hystérésis de 5 %, délai de 5 minutes)."
+            }
+          }
+        },
+        "description": "Connexion et fonctions intelligentes. Les sections qui ne s'appliquent pas à ce modèle sont masquées."
+      }
+    }
+  },
+  "selector": {
+    "model": {
+      "options": {
+        "aurora": "Aurora II (pompe à chaleur)",
+        "fjord_pro": "Fjord Pro (pompe à chaleur pour eau chaude)",
+        "fjord": "Fjord I/II (pompe à chaleur pour eau chaude, expérimental)"
+      }
+    },
+    "cop_calculation_method": {
+      "options": {
+        "auto": "Auto (meilleure méthode disponible)",
+        "direct_thermal": "Thermique direct (±5% - plus précis)",
+        "power_module": "Détection automatique module de puissance (±8%)",
+        "refrigerant_circuit": "Analyse circuit frigorifique (±12%)",
+        "carnot_estimation": "Estimation de Carnot (±15%)",
+        "valve_correlation": "Corrélation position de vanne (±20%)",
+        "temperature_difference": "Différence de température (±30% - basique)"
+      }
+    },
+    "adaptive_control_mode": {
+      "options": {
+        "classic": "Classique (par paliers)",
+        "positional_radiator": "Positionnel – Radiateurs (expérimental)",
+        "positional_floor": "Positionnel – Plancher chauffant (expérimental)",
+        "positional_manual": "Positionnel – Manuel (expérimental)"
+      }
+    },
+    "adaptive_curve_fixed": {
+      "options": {
+        "none": "— (ne rien copier)",
+        "hh1": "H1",
+        "hh2": "H2",
+        "hh3": "H3",
+        "hh4": "H4",
+        "hh5": "H5",
+        "hh6": "H6",
+        "hh7": "H7",
+        "hh8": "H8",
+        "hl1": "L1",
+        "hl2": "L2",
+        "hl3": "L3",
+        "hl4": "L4",
+        "hl5": "L5",
+        "hl6": "L6",
+        "hl7": "L7",
+        "hl8": "L8"
+      }
+    },
+    "building_profile": {
+      "options": {
+        "light": "Léger : Bois/préfab, isolation basique, changements temp rapides | C=7, UA=0.35, τ=20h",
+        "average": "Moyen : Brique, murs creux, double vitrage (maison NL typique) | C=15, UA=0.30, τ=50h",
+        "heavy": "Lourd : Béton/pierre, bonne isolation, verre HR++, stable | C=20, UA=0.25, τ=80h",
+        "passive": "Passif : Maison passive, verre HR+++, étanche, récupération chaleur | C=30, UA=0.05, τ=600h"
+      }
+    },
+    "building_model_emitter_type": {
+      "options": {
+        "auto": "Automatique",
+        "radiator": "Radiateurs / convecteurs",
+        "floor": "Plancher chauffant"
+      }
+    },
+    "price_calculation_mode": {
+      "options": {
+        "market": "Prix du marché (spot + TVA)",
+        "market_plus": "Marché+ (spot + frais + TVA)",
+        "all_in": "Prix all-in (coût complet)"
+      }
+    },
+    "price_threshold_mode": {
+      "options": {
+        "auto": "Automatique (par rapport aux heures voisines)",
+        "fixed": "Fixe (montants ci-dessous)"
+      }
+    },
+    "cop_strategy": {
+      "options": {
+        "conservative": "Conservateur (lent, sûr)",
+        "balanced": "Équilibré (recommandé)",
+        "aggressive": "Agressif (rapide, expérimental)"
+      }
+    },
+    "external_value_kind": {
+      "options": {
+        "indoor_temperature": "Température intérieure (°C)",
+        "outdoor_temperature": "Température extérieure (°C)",
+        "power": "Puissance de la pompe à chaleur (W)",
+        "flow": "Débit d'eau (L/min)",
+        "wind_speed": "Vitesse du vent (km/h)",
+        "solar_power": "Puissance des panneaux solaires (W)",
+        "solar_radiation": "Rayonnement solaire (W/m²)"
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "fault_active": {
+        "name": "Défaut"
+      },
+      "compressor": {
+        "name": "Compresseur"
+      },
+      "backwater": {
+        "name": "Eau de retour"
+      },
+      "defrost": {
+        "name": "Dégivrage"
+      },
+      "pv_input": {
+        "name": "Entrée PV"
+      },
+      "compressor_running": {
+        "name": "Compresseur"
+      },
+      "heater_running": {
+        "name": "Résistance électrique"
+      }
+    },
+    "climate": {
+      "heat_pump": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "eco": "Éco",
+              "normal": "Normal",
+              "boost": "Boost"
+            }
+          }
+        }
+      }
+    },
+    "number": {
+      "compressor_differential": {
+        "name": "Différentiel de redémarrage de la pompe à chaleur"
+      },
+      "heater_setpoint": {
+        "name": "Consigne de la résistance électrique"
+      },
+      "heater_differential": {
+        "name": "Différentiel de la résistance électrique"
+      },
+      "pv_compressor_setpoint": {
+        "name": "Consigne PV de la pompe à chaleur"
+      },
+      "pv_compressor_differential": {
+        "name": "Différentiel PV de la pompe à chaleur"
+      },
+      "pv_heater_setpoint": {
+        "name": "Consigne PV de la résistance électrique"
+      },
+      "pv_heater_differential": {
+        "name": "Différentiel PV de la résistance électrique"
+      },
+      "vacation_days": {
+        "name": "Jours de vacances"
+      },
+      "desired_indoor_temperature": {
+        "name": "Température intérieure souhaitée"
+      }
+    },
+    "select": {
+      "mode": {
+        "name": "Mode de fonctionnement",
+        "state": {
+          "cold": "Refroidissement",
+          "heating": "Chauffage",
+          "floor_heating": "Plancher chauffant",
+          "hot_water": "Eau chaude",
+          "cold_and_hot_water": "Refroidissement et eau chaude",
+          "heating_and_hot_water": "Chauffage et eau chaude",
+          "floor_heating_and_hot_water": "Plancher chauffant et eau chaude"
+        }
+      },
+      "water_mode": {
+        "name": "Mode de régulation de l'eau",
+        "state": {
+          "mode_0": "Mode 0",
+          "mode_1": "Mode 1"
+        }
+      },
+      "hot_water_curve": {
+        "name": "Courbe d'eau chaude",
+        "state": {
+          "off": "Arrêt",
+          "h1": "H1",
+          "h2": "H2",
+          "h3": "H3",
+          "h4": "H4"
+        }
+      },
+      "heating_curve": {
+        "name": "Courbe de chauffe",
+        "state": {
+          "off": "Arrêt",
+          "h1": "H1",
+          "h2": "H2",
+          "h3": "H3",
+          "h4": "H4",
+          "h5": "H5",
+          "h6": "H6",
+          "h7": "H7",
+          "h8": "H8",
+          "l1": "L1",
+          "l2": "L2",
+          "l3": "L3",
+          "l4": "L4",
+          "l5": "L5",
+          "l6": "L6",
+          "l7": "L7",
+          "l8": "L8"
+        }
+      },
+      "power_module": {
+        "name": "Module de puissance",
+        "state": {
+          "none": "Aucun",
+          "single_phase": "Monophasé",
+          "three_phase": "Triphasé"
+        }
+      }
+    },
+    "sensor": {
+      "firmware": {
+        "name": "Firmware MCU"
+      },
+      "fault": {
+        "name": "Défaut",
+        "state": {
+          "no_fault": "Aucun défaut",
+          "high_pressure_protection": "Protection haute pression",
+          "low_pressure_protection": "Protection basse pression",
+          "compressor_overheating": "Surchauffe du compresseur",
+          "discharge_temperature_too_high": "Température de refoulement trop élevée",
+          "water_flow_sensor_fault": "Défaut du capteur de débit d'eau",
+          "inlet_temperature_sensor_fault": "Défaut du capteur de température d'entrée",
+          "outlet_temperature_sensor_fault": "Défaut du capteur de température de sortie",
+          "ambient_temperature_sensor_fault": "Défaut du capteur de température ambiante",
+          "coil_temperature_sensor_fault": "Défaut du capteur de température de la batterie",
+          "low_water_flow_protection": "Protection débit d'eau faible",
+          "antifreeze_protection": "Protection antigel active",
+          "phase_loss_or_reverse_phase": "Perte de phase ou inversion de phase",
+          "communication_error": "Erreur de communication",
+          "eev_valve_fault": "Défaut du détendeur EEV",
+          "system_pressure_abnormal": "Pression du système anormale",
+          "unknown": "Défaut inconnu",
+          "err_none": "Aucun défaut",
+          "err_01_s1": "ERR_01_S1",
+          "err_02_s2": "ERR_02_S2",
+          "err_03_s3": "ERR_03_S3",
+          "err_04_s4": "ERR_04_S4",
+          "err_05_s5": "ERR_05_S5",
+          "err_06_s6": "ERR_06_S6",
+          "err_11_s1": "ERR_11_S1",
+          "err_12_s2": "ERR_12_S2",
+          "err_13_s3": "ERR_13_S3",
+          "err_14_s4": "ERR_14_S4",
+          "err_15_s5": "ERR_15_S5",
+          "err_16_s6": "ERR_16_S6",
+          "err_20_ta": "ERR_20_TA",
+          "err_21_df": "ERR_21_DF",
+          "err_22_lt": "ERR_22_LT",
+          "err_23_lp": "ERR_23_LP",
+          "err_24_hp": "ERR_24_HP",
+          "err_25_fs": "ERR_25_FS",
+          "err_30_flux": "ERR_30_FLUX",
+          "err_31_tempb": "ERR_31_TEMPB",
+          "err_40_lat": "ERR_40_LAT",
+          "err_41_def": "ERR_41_DEF",
+          "err_42_pv": "ERR_42_PV"
+        },
+        "state_attributes": {
+          "code": {
+            "name": "Code de défaut"
+          }
+        }
+      },
+      "eev_steps": {
+        "name": "Ouverture EEV",
+        "unit_of_measurement": "pas"
+      },
+      "evi_steps": {
+        "name": "Ouverture EVI",
+        "unit_of_measurement": "pas"
+      },
+      "energy_today": {
+        "name": "Énergie aujourd'hui"
+      },
+      "compressor_frequency": {
+        "name": "Fréquence du compresseur"
+      },
+      "inlet_temperature": {
+        "name": "Température d'entrée d'eau"
+      },
+      "outlet_temperature": {
+        "name": "Température de sortie d'eau"
+      },
+      "coil_temperature": {
+        "name": "Température de la batterie"
+      },
+      "discharge_temperature": {
+        "name": "Température de refoulement"
+      },
+      "ambient_temperature": {
+        "name": "Température extérieure"
+      },
+      "high_pressure_temperature": {
+        "name": "Température de saturation haute pression"
+      },
+      "low_pressure_temperature": {
+        "name": "Température de saturation basse pression"
+      },
+      "condenser_temperature": {
+        "name": "Température du condenseur"
+      },
+      "tank_temperature": {
+        "name": "Température du ballon d'eau chaude"
+      },
+      "water_flow": {
+        "name": "Débit d'eau"
+      },
+      "fan_frequency": {
+        "name": "Fréquence du moteur du ventilateur"
+      },
+      "suction_temperature": {
+        "name": "Température d'aspiration"
+      },
+      "economizer_inlet_temperature": {
+        "name": "Température d'entrée de l'économiseur"
+      },
+      "economizer_outlet_temperature": {
+        "name": "Température de sortie de l'économiseur"
+      },
+      "current_a": {
+        "name": "Courant phase A"
+      },
+      "current_b": {
+        "name": "Courant phase B"
+      },
+      "current_c": {
+        "name": "Courant phase C"
+      },
+      "voltage_a": {
+        "name": "Tension phase A"
+      },
+      "voltage_b": {
+        "name": "Tension phase B"
+      },
+      "voltage_c": {
+        "name": "Tension phase C"
+      },
+      "electric_power": {
+        "name": "Consommation électrique"
+      },
+      "energy_total": {
+        "name": "Énergie totale"
+      },
+      "water_temperature": {
+        "name": "Température de l'eau"
+      },
+      "probe_2_temperature": {
+        "name": "Température de la sonde 2"
+      },
+      "probe_3_temperature": {
+        "name": "Température de la sonde 3"
+      },
+      "probe_4_temperature": {
+        "name": "Température de la sonde 4"
+      },
+      "compressor_state": {
+        "name": "État du compresseur",
+        "state": {
+          "disabled": "Désactivé",
+          "enabled": "Activé",
+          "timer": "Délai de démarrage",
+          "active": "En marche",
+          "lp": "Basse pression",
+          "hp": "Haute pression",
+          "temp": "Limite de température",
+          "lat": "LAT",
+          "df": "Dégivrage",
+          "unknown": "Inconnu"
+        }
+      },
+      "heater_state": {
+        "name": "État de la résistance électrique",
+        "state": {
+          "disabled": "Désactivé",
+          "enabled": "Activé",
+          "timer": "Délai de démarrage",
+          "active": "En marche",
+          "tc": "TC",
+          "ma": "MA",
+          "ta": "TA",
+          "unknown": "Inconnu"
+        }
+      },
+      "disinfection_state": {
+        "name": "État de la désinfection",
+        "state": {
+          "disabled": "Désactivé",
+          "enabled": "Activé",
+          "active": "En marche",
+          "unknown": "Inconnu"
+        }
+      },
+      "aux_state": {
+        "name": "État auxiliaire",
+        "state": {
+          "disabled": "Désactivé",
+          "enabled": "Activé",
+          "timer": "Délai de démarrage",
+          "active": "En marche",
+          "error": "Erreur",
+          "unknown": "Inconnu"
+        }
+      },
+      "heat_pump_state": {
+        "name": "État de la pompe à chaleur",
+        "state": {
+          "disabled": "Désactivé",
+          "enable": "Activé",
+          "active": "En marche",
+          "unknown": "Inconnu"
+        }
+      },
+      "cp_state": {
+        "name": "État de la pompe de circulation",
+        "state": {
+          "disabled": "Désactivé",
+          "enabled": "Activé",
+          "active": "En marche",
+          "none": "Aucun",
+          "unknown": "Inconnu"
+        }
+      },
+      "fan_state": {
+        "name": "État du ventilateur",
+        "state": {
+          "disabled": "Désactivé",
+          "enabled": "Activé",
+          "loading": "Démarrage",
+          "active": "En marche",
+          "unknown": "Inconnu"
+        }
+      },
+      "heater_energy_interval": {
+        "name": "Énergie de la résistance électrique (15 dernières min)"
+      },
+      "compressor_energy_interval": {
+        "name": "Énergie du compresseur (15 dernières min)"
+      },
+      "heater_energy": {
+        "name": "Énergie de la résistance électrique"
+      },
+      "compressor_energy": {
+        "name": "Énergie du compresseur"
+      },
+      "measured_power": {
+        "name": "Puissance mesurée"
+      },
+      "external_energy_total": {
+        "name": "Énergie externe totale"
+      },
+      "external_energy_daily": {
+        "name": "Énergie externe aujourd'hui"
+      },
+      "energy_cost_hourly": {
+        "name": "Coût énergétique de cette heure"
+      },
+      "energy_cost_daily": {
+        "name": "Coût énergétique aujourd'hui"
+      },
+      "energy_price_current": {
+        "name": "Prix actuel de l'énergie"
+      },
+      "energy_price_next": {
+        "name": "Prix de l'énergie de l'heure suivante"
+      },
+      "energy_price_category": {
+        "name": "Catégorie de prix de l'énergie",
+        "state": {
+          "very_low": "Très bas",
+          "low": "Bas",
+          "normal": "Normal",
+          "high": "Élevé",
+          "very_high": "Très élevé"
+        }
+      },
+      "price_forecast_4h": {
+        "name": "Prix moyen des 4 prochaines heures"
+      },
+      "price_forecast_24h": {
+        "name": "Prix moyen des 24 prochaines heures"
+      },
+      "cheapest_block_start": {
+        "name": "Début du bloc le moins cher"
+      },
+      "price_savings_potential": {
+        "name": "Potentiel d'économies quotidien"
+      },
+      "cop": {
+        "name": "COP"
+      },
+      "cop_method": {
+        "name": "Méthode COP",
+        "state": {
+          "direct_thermal": "Thermique direct",
+          "carnot_estimation": "Estimation de Carnot",
+          "temperature_difference": "Différence de température",
+          "refrigerant_circuit": "Circuit frigorifique",
+          "valve_correlation": "Corrélation de vanne",
+          "power_module": "Module de puissance",
+          "power_estimation": "Estimation de puissance",
+          "insufficient_data": "Données insuffisantes",
+          "idle_mode": "Compresseur arrêté",
+          "disabled": "Désactivé"
+        }
+      },
+      "cop_daily": {
+        "name": "COP quotidien"
+      },
+      "cop_weekly": {
+        "name": "COP hebdomadaire"
+      },
+      "cop_monthly": {
+        "name": "COP mensuel"
+      },
+      "cop_trend": {
+        "name": "Tendance du COP",
+        "state": {
+          "strong_improvement": "Forte hausse de l'efficacité",
+          "moderate_improvement": "Hausse modérée de l'efficacité",
+          "slight_improvement": "Légère hausse de l'efficacité",
+          "significant_decline": "Forte baisse de l'efficacité",
+          "moderate_decline": "Baisse modérée de l'efficacité",
+          "slight_decline": "Légère baisse de l'efficacité",
+          "stable": "Performance stable"
+        }
+      },
+      "scop": {
+        "name": "SCOP"
+      },
+      "scop_quality": {
+        "name": "Qualité des données SCOP"
+      },
+      "building_thermal_mass": {
+        "name": "Masse thermique"
+      },
+      "building_heat_loss": {
+        "name": "Coefficient de déperdition thermique"
+      },
+      "building_time_constant": {
+        "name": "Constante de temps du bâtiment"
+      },
+      "building_solar_gain": {
+        "name": "Facteur de gain solaire"
+      },
+      "building_internal_gains": {
+        "name": "Apports de chaleur internes"
+      },
+      "building_emitter_delay": {
+        "name": "Retard d'émission"
+      },
+      "building_confidence": {
+        "name": "Confiance du modèle du bâtiment"
+      },
+      "building_model_diagnostics": {
+        "name": "État du modèle du bâtiment"
+      },
+      "building_insight_insulation": {
+        "name": "Aperçu de l'isolation"
+      },
+      "building_insight_preheating": {
+        "name": "Aperçu du préchauffage"
+      },
+      "building_insight_thermal_storage": {
+        "name": "Aperçu du stockage thermique"
+      },
+      "building_insight_profile": {
+        "name": "Aperçu du profil du bâtiment"
+      },
+      "building_insights_diagnostics": {
+        "name": "Aperçus du bâtiment actifs"
+      },
+      "forecast_advice": {
+        "name": "Conseil de chauffage selon les prévisions"
+      },
+      "optimal_delay": {
+        "name": "Délai de chauffage optimal"
+      },
+      "forecast_cop_correction": {
+        "name": "Correction du COP selon les prévisions"
+      },
+      "adaptive_diagnostics": {
+        "name": "État du contrôle adaptatif"
+      },
+      "adaptive_simulated_target": {
+        "name": "Température cible simulée"
+      },
+      "recommended_setpoint": {
+        "name": "Consigne recommandée"
+      },
+      "indoor_temperature": {
+        "name": "Température intérieure"
+      },
+      "performance_score": {
+        "name": "Score de performance"
+      },
+      "defrost_count_24h": {
+        "name": "Dégivrages (24 h)"
+      },
+      "defrost_minutes_24h": {
+        "name": "Durée de dégivrage (24 h)"
+      }
+    },
+    "switch": {
+      "power": {
+        "name": "Alimentation"
+      },
+      "heat_pump_enabled": {
+        "name": "Pompe à chaleur activée"
+      },
+      "electric_heater_enabled": {
+        "name": "Résistance électrique activée"
+      },
+      "vacation": {
+        "name": "Vacances"
+      },
+      "disinfection": {
+        "name": "Désinfection"
+      },
+      "adaptive_control": {
+        "name": "Contrôle adaptatif"
+      },
+      "apply_adaptive_setpoint": {
+        "name": "Appliquer la consigne adaptative"
+      }
+    },
+    "water_heater": {
+      "hot_water": {
+        "name": "Eau chaude",
+        "state": {
+          "heat_pump": "Pompe à chaleur",
+          "off": "Arrêt"
+        }
+      },
+      "dhw_heat_pump": {
+        "state": {
+          "eco": "Éco",
+          "auto": "Auto",
+          "boost": "Boost",
+          "off": "Arrêt"
+        }
+      }
+    },
+    "button": {
+      "reset_building_model": {
+        "name": "Réinitialiser le modèle du bâtiment"
+      },
+      "reset_external_energy_total": {
+        "name": "Réinitialiser l'énergie externe totale"
+      },
+      "reset_external_energy_daily": {
+        "name": "Réinitialiser l'énergie externe d'aujourd'hui"
+      }
+    }
+  },
+  "exceptions": {
+    "value_out_of_range": {
+      "message": "La valeur {value} pour {key} est en dehors de la plage autorisée de {min} à {max}."
+    },
+    "invalid_option": {
+      "message": "La valeur {value} n'est pas une option valide pour {key}. Options valides : {options}."
+    },
+    "invalid_value": {
+      "message": "La valeur {value} n'est pas valide pour {key}."
+    },
+    "not_writable": {
+      "message": "{key} ne peut pas être modifié."
+    },
+    "device_unavailable": {
+      "message": "La pompe à chaleur n'est pas connectée."
+    },
+    "write_failed": {
+      "message": "L'envoi de la commande à la pompe à chaleur a échoué : {error}"
+    },
+    "cannot_connect": {
+      "message": "Impossible de se connecter à la pompe à chaleur : {error}"
+    },
+    "invalid_key": {
+      "message": "La réponse de la pompe à chaleur n'a pas pu être déchiffrée ; vérifiez la clé locale et la version du protocole."
+    },
+    "connection_lost": {
+      "message": "Connexion à la pompe à chaleur perdue : {error}"
+    },
+    "invalid_target": {
+      "message": "Sélectionnez une pompe à chaleur Adlar (appareil ou entrée de configuration)."
+    },
+    "entry_not_loaded": {
+      "message": "La pompe à chaleur {name} n'est pas chargée."
+    },
+    "smart_unavailable": {
+      "message": "Les fonctions intelligentes ne sont pas disponibles pour {name}."
+    },
+    "feature_unavailable": {
+      "message": "{kind} n'est pas disponible pour {name}."
+    },
+    "invalid_external_value": {
+      "message": "La valeur {value} ne peut pas être utilisée comme {kind} : {reason}."
+    },
+    "invalid_prices": {
+      "message": "Les prix de l'énergie ne sont pas valides : {error}"
+    },
+    "calculation_failed": {
+      "message": "Le calcul a échoué : {error}"
+    },
+    "invalid_time": {
+      "message": "Heure {value} non valide ; utilisez HH:MM."
+    },
+    "adaptive_start_failed": {
+      "message": "Le contrôle adaptatif ne peut pas démarrer : {error}"
+    }
+  },
+  "issues": {
+    "invalid_key_or_version": {
+      "title": "Impossible de déchiffrer les données de {name}",
+      "description": "La pompe à chaleur à l'adresse {host} répond, mais ses données ne peuvent pas être déchiffrées avec la clé locale configurée et la version du protocole {version}. La clé locale change lorsque l'appareil est de nouveau appairé dans l'application Tuya / Smart Life. Ouvrez l'intégration, choisissez **Reconfigurer** et saisissez la clé locale actuelle (et la version du protocole)."
+    }
+  },
+  "services": {
+    "set_external_value": {
+      "name": "Définir une valeur externe",
+      "description": "Fournit une mesure externe aux fonctions intelligentes, comme une entité source (en °C, W, L/min, km/h ou W/m²).",
+      "fields": {
+        "device_id": {
+          "name": "Pompe à chaleur",
+          "description": "L'appareil pompe à chaleur (facultatif avec une seule pompe à chaleur)."
+        },
+        "config_entry_id": {
+          "name": "Entrée de configuration",
+          "description": "Alternative à l'appareil : l'entrée de configuration de la pompe à chaleur."
+        },
+        "kind": {
+          "name": "Type",
+          "description": "La mesure à laquelle correspond la valeur."
+        },
+        "value": {
+          "name": "Valeur",
+          "description": "La valeur mesurée dans l'unité du type."
+        }
+      }
+    },
+    "set_energy_prices": {
+      "name": "Définir les prix de l'énergie",
+      "description": "Charge les prix horaires de l'énergie : une liste (index = heures à partir de maintenant) ou un objet avec des décalages horaires comme clés, comme la carte flow Homey.",
+      "fields": {
+        "device_id": {
+          "name": "Pompe à chaleur",
+          "description": "L'appareil pompe à chaleur (facultatif avec une seule pompe à chaleur)."
+        },
+        "config_entry_id": {
+          "name": "Entrée de configuration",
+          "description": "Alternative à l'appareil : l'entrée de configuration de la pompe à chaleur."
+        },
+        "prices": {
+          "name": "Prix",
+          "description": "Une liste de prix horaires par kWh à partir de l'heure actuelle, par exemple [0.21, 0.19], ou un objet associant des décalages horaires à des prix."
+        }
+      }
+    },
+    "calculate_curve_value": {
+      "name": "Calculer une valeur de courbe",
+      "description": "Évalue une définition de courbe (par ex. '< 0 : 55, default : 35') pour une valeur d'entrée.",
+      "fields": {
+        "input_value": {
+          "name": "Valeur d'entrée",
+          "description": "Le nombre à rechercher, par ex. la température extérieure."
+        },
+        "curve": {
+          "name": "Courbe",
+          "description": "Conditions avec résultats, séparées par des virgules ou des retours à la ligne, se terminant par une valeur par défaut."
+        }
+      }
+    },
+    "calculate_linear_heating_curve": {
+      "name": "Calculer une courbe de chauffe linéaire",
+      "description": "Température de départ de la courbe de chauffe personnalisée Adlar (L29 à −15 °C avec la pente L28).",
+      "fields": {
+        "outdoor_temp": {
+          "name": "Température extérieure",
+          "description": "Température extérieure en °C."
+        },
+        "reference_temp": {
+          "name": "Température de référence (L29)",
+          "description": "Température de départ à −15 °C extérieur."
+        },
+        "slope_grade": {
+          "name": "Pente (L28)",
+          "description": "Réglage de la pente ; −5 signifie −0,5 °C par °C."
+        }
+      }
+    },
+    "calculate_time_based_value": {
+      "name": "Calculer une valeur selon l'heure",
+      "description": "Renvoie la valeur de la plage horaire qui contient l'heure locale actuelle.",
+      "fields": {
+        "schedule": {
+          "name": "Planning",
+          "description": "Plages comme '06:00-09:00: 21', séparées par des virgules ou des retours à la ligne, se terminant par 'default: value'."
+        }
+      }
+    },
+    "calculate_preheat_time": {
+      "name": "Calculer l'heure de préchauffage",
+      "description": "Quand commencer à chauffer pour atteindre une température intérieure à une heure donnée, d'après le modèle du bâtiment appris.",
+      "fields": {
+        "device_id": {
+          "name": "Pompe à chaleur",
+          "description": "L'appareil pompe à chaleur (facultatif avec une seule pompe à chaleur)."
+        },
+        "config_entry_id": {
+          "name": "Entrée de configuration",
+          "description": "Alternative à l'appareil : l'entrée de configuration de la pompe à chaleur."
+        },
+        "target_indoor_temp": {
+          "name": "Température intérieure cible",
+          "description": "Température intérieure à atteindre."
+        },
+        "target_clock_time": {
+          "name": "Heure cible",
+          "description": "Heure locale HH:MM."
+        }
+      }
+    },
+    "get_seasonal_mode": {
+      "name": "Obtenir le mode saisonnier",
+      "description": "Saison de chauffage ou de refroidissement (chauffage du 1er octobre au 15 mai) et nombre de jours avant le prochain changement."
+    },
+    "generate_performance_report": {
+      "name": "Générer un rapport de performance",
+      "description": "Évalue maintenant les performances de la pompe à chaleur et renvoie le rapport.",
+      "fields": {
+        "device_id": {
+          "name": "Pompe à chaleur",
+          "description": "L'appareil pompe à chaleur (facultatif avec une seule pompe à chaleur)."
+        },
+        "config_entry_id": {
+          "name": "Entrée de configuration",
+          "description": "Alternative à l'appareil : l'entrée de configuration de la pompe à chaleur."
+        }
+      }
+    },
+    "force_insight_analysis": {
+      "name": "Forcer l'analyse des aperçus",
+      "description": "Évalue maintenant les aperçus du bâtiment.",
+      "fields": {
+        "device_id": {
+          "name": "Pompe à chaleur",
+          "description": "L'appareil pompe à chaleur (facultatif avec une seule pompe à chaleur)."
+        },
+        "config_entry_id": {
+          "name": "Entrée de configuration",
+          "description": "Alternative à l'appareil : l'entrée de configuration de la pompe à chaleur."
+        }
+      }
+    }
+  }
+}

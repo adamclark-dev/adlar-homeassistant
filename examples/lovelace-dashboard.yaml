@@ -1,0 +1,183 @@
+# Example dashboard for the Adlar Heat Pump (Tuya local) integration.
+# Uses only core Home Assistant cards.
+#
+# Usage: Settings -> Dashboards -> Add dashboard -> open it -> (pencil) -> (three dots)
+# -> Raw configuration editor, and paste this file.
+# Replace the "heat_pump" entity id prefix with the one of your device
+# (e.g. sensor.adlar_aurora_ii_cop). Remove cards for entities you do not have.
+title: Heat pump
+views:
+  - title: Overview
+    path: heat-pump
+    icon: mdi:heat-pump
+    cards:
+      - type: thermostat
+        entity: climate.heat_pump
+        features:
+          - type: climate-hvac-modes
+            hvac_modes: ["off", heat, cool]
+          - type: climate-preset-modes
+            style: dropdown
+            preset_modes: [eco, normal, boost]
+
+      - type: thermostat
+        entity: water_heater.heat_pump_hot_water
+
+      - type: glance
+        title: Now
+        columns: 4
+        entities:
+          - entity: sensor.heat_pump_cop
+            name: COP
+          - entity: sensor.heat_pump_power_consumption
+            name: Power
+          - entity: sensor.heat_pump_water_outlet_temperature
+            name: Outlet
+          - entity: sensor.heat_pump_water_inlet_temperature
+            name: Inlet
+          - entity: sensor.heat_pump_outdoor_temperature
+            name: Outdoor
+          - entity: sensor.heat_pump_indoor_temperature
+            name: Indoor
+          - entity: binary_sensor.heat_pump_compressor
+            name: Compressor
+          - entity: binary_sensor.heat_pump_defrost
+            name: Defrost
+
+      - type: entities
+        title: Status
+        entities:
+          - entity: binary_sensor.heat_pump_fault
+          - entity: sensor.heat_pump_fault
+          - entity: select.heat_pump_operating_mode
+          - entity: select.heat_pump_heating_curve
+          - entity: sensor.heat_pump_defrosts_24_h
+          - entity: sensor.heat_pump_defrost_time_24_h
+
+  - title: Efficiency
+    path: efficiency
+    icon: mdi:chart-line
+    cards:
+      - type: horizontal-stack
+        cards:
+          - type: gauge
+            entity: sensor.heat_pump_cop
+            name: COP
+            min: 0
+            max: 7
+            severity:
+              red: 0
+              yellow: 2.5
+              green: 3.5
+          - type: gauge
+            entity: sensor.heat_pump_scop
+            name: SCOP
+            min: 0
+            max: 7
+            severity:
+              red: 0
+              yellow: 2.5
+              green: 3.5
+
+      - type: history-graph
+        title: COP
+        hours_to_show: 48
+        entities:
+          - entity: sensor.heat_pump_cop
+          - entity: sensor.heat_pump_daily_cop
+
+      - type: statistics-graph
+        title: Rolling COP
+        period: day
+        days_to_show: 30
+        chart_type: line
+        stat_types: [mean]
+        entities:
+          - sensor.heat_pump_daily_cop
+          - sensor.heat_pump_weekly_cop
+          - sensor.heat_pump_monthly_cop
+
+      - type: statistics-graph
+        title: Energy per day
+        period: day
+        days_to_show: 14
+        chart_type: bar
+        stat_types: [change]
+        entities:
+          - sensor.heat_pump_total_energy
+
+      - type: history-graph
+        title: Power and temperatures
+        hours_to_show: 24
+        entities:
+          - entity: sensor.heat_pump_power_consumption
+          - entity: sensor.heat_pump_water_outlet_temperature
+          - entity: sensor.heat_pump_water_inlet_temperature
+          - entity: sensor.heat_pump_outdoor_temperature
+
+  - title: Prices
+    path: prices
+    icon: mdi:currency-eur
+    cards:
+      - type: entities
+        title: Electricity price
+        entities:
+          - entity: sensor.heat_pump_current_energy_price
+          - entity: sensor.heat_pump_next_hour_energy_price
+          - entity: sensor.heat_pump_energy_price_category
+          - entity: sensor.heat_pump_average_price_next_4_hours
+          - entity: sensor.heat_pump_average_price_next_24_hours
+          - entity: sensor.heat_pump_cheapest_block_start
+          - entity: sensor.heat_pump_daily_savings_potential
+
+      - type: history-graph
+        title: Price and cost
+        hours_to_show: 48
+        entities:
+          - entity: sensor.heat_pump_current_energy_price
+          - entity: sensor.heat_pump_energy_cost_today
+
+  - title: Adaptive
+    path: adaptive
+    icon: mdi:home-thermometer
+    cards:
+      - type: entities
+        title: Adaptive control
+        state_color: true
+        entities:
+          - entity: switch.heat_pump_adaptive_control
+          - entity: switch.heat_pump_apply_adaptive_setpoint
+          - entity: number.heat_pump_desired_indoor_temperature
+          - entity: sensor.heat_pump_adaptive_control_status
+          - entity: sensor.heat_pump_recommended_setpoint
+          - entity: sensor.heat_pump_simulated_target_temperature
+          - entity: sensor.heat_pump_forecast_heating_advice
+          - entity: sensor.heat_pump_performance_score
+
+      - type: history-graph
+        title: Indoor vs setpoint
+        hours_to_show: 48
+        entities:
+          - entity: sensor.heat_pump_indoor_temperature
+          - entity: sensor.heat_pump_recommended_setpoint
+          - entity: climate.heat_pump
+
+      - type: entities
+        title: Building model
+        entities:
+          - entity: sensor.heat_pump_building_model_confidence
+          - entity: sensor.heat_pump_thermal_mass
+          - entity: sensor.heat_pump_heat_loss_coefficient
+          - entity: sensor.heat_pump_building_time_constant
+          - entity: sensor.heat_pump_solar_gain_factor
+          - entity: sensor.heat_pump_internal_heat_gains
+          - entity: sensor.heat_pump_building_model_status
+          - entity: button.heat_pump_reset_building_model
+
+      - type: entities
+        title: Insights
+        entities:
+          - entity: sensor.heat_pump_insulation_insight
+          - entity: sensor.heat_pump_pre_heating_insight
+          - entity: sensor.heat_pump_thermal_storage_insight
+          - entity: sensor.heat_pump_building_profile_insight

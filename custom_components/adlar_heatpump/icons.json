@@ -1,0 +1,334 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "compressor": {
+        "default": "mdi:heat-pump-outline",
+        "state": {
+          "on": "mdi:heat-pump"
+        }
+      },
+      "compressor_running": {
+        "default": "mdi:heat-pump-outline",
+        "state": {
+          "on": "mdi:heat-pump"
+        }
+      },
+      "backwater": {
+        "default": "mdi:water-sync"
+      },
+      "defrost": {
+        "default": "mdi:snowflake-off",
+        "state": {
+          "on": "mdi:snowflake-melt"
+        }
+      },
+      "pv_input": {
+        "default": "mdi:solar-power-variant-outline",
+        "state": {
+          "on": "mdi:solar-power-variant"
+        }
+      },
+      "heater_running": {
+        "default": "mdi:heating-coil"
+      }
+    },
+    "climate": {
+      "heat_pump": {
+        "state_attributes": {
+          "preset_mode": {
+            "default": "mdi:heat-pump",
+            "state": {
+              "eco": "mdi:leaf",
+              "boost": "mdi:rocket-launch"
+            }
+          }
+        }
+      }
+    },
+    "number": {
+      "compressor_differential": {
+        "default": "mdi:thermometer-lines"
+      },
+      "heater_setpoint": {
+        "default": "mdi:heating-coil"
+      },
+      "heater_differential": {
+        "default": "mdi:thermometer-lines"
+      },
+      "pv_compressor_setpoint": {
+        "default": "mdi:solar-power"
+      },
+      "pv_compressor_differential": {
+        "default": "mdi:solar-power"
+      },
+      "pv_heater_setpoint": {
+        "default": "mdi:solar-power"
+      },
+      "pv_heater_differential": {
+        "default": "mdi:solar-power"
+      },
+      "vacation_days": {
+        "default": "mdi:beach"
+      },
+      "desired_indoor_temperature": {
+        "default": "mdi:home-thermometer"
+      }
+    },
+    "select": {
+      "mode": {
+        "default": "mdi:heat-pump-outline",
+        "state": {
+          "cold": "mdi:snowflake",
+          "heating": "mdi:radiator",
+          "floor_heating": "mdi:heating-coil",
+          "hot_water": "mdi:water-boiler"
+        }
+      },
+      "water_mode": {
+        "default": "mdi:water-thermometer"
+      },
+      "hot_water_curve": {
+        "default": "mdi:chart-bell-curve-cumulative"
+      },
+      "heating_curve": {
+        "default": "mdi:chart-bell-curve-cumulative"
+      },
+      "power_module": {
+        "default": "mdi:meter-electric"
+      }
+    },
+    "sensor": {
+      "firmware": {
+        "default": "mdi:chip"
+      },
+      "fault": {
+        "default": "mdi:alert-circle-outline",
+        "state": {
+          "no_fault": "mdi:check-circle-outline",
+          "err_none": "mdi:check-circle-outline"
+        }
+      },
+      "eev_steps": {
+        "default": "mdi:valve"
+      },
+      "evi_steps": {
+        "default": "mdi:valve"
+      },
+      "compressor_frequency": {
+        "default": "mdi:sine-wave"
+      },
+      "fan_frequency": {
+        "default": "mdi:fan"
+      },
+      "water_flow": {
+        "default": "mdi:waves-arrow-right"
+      },
+      "compressor_state": {
+        "default": "mdi:heat-pump"
+      },
+      "heater_state": {
+        "default": "mdi:heating-coil"
+      },
+      "disinfection_state": {
+        "default": "mdi:bacteria-outline"
+      },
+      "aux_state": {
+        "default": "mdi:cog-outline"
+      },
+      "heat_pump_state": {
+        "default": "mdi:heat-pump-outline"
+      },
+      "cp_state": {
+        "default": "mdi:pump"
+      },
+      "fan_state": {
+        "default": "mdi:fan"
+      },
+      "cop": {
+        "default": "mdi:heat-pump-outline"
+      },
+      "cop_method": {
+        "default": "mdi:calculator-variant-outline"
+      },
+      "cop_daily": {
+        "default": "mdi:chart-line"
+      },
+      "cop_weekly": {
+        "default": "mdi:chart-line"
+      },
+      "cop_monthly": {
+        "default": "mdi:chart-line"
+      },
+      "cop_trend": {
+        "default": "mdi:trending-up"
+      },
+      "scop": {
+        "default": "mdi:chart-bell-curve"
+      },
+      "scop_quality": {
+        "default": "mdi:database-check-outline"
+      },
+      "energy_price_current": {
+        "default": "mdi:cash"
+      },
+      "energy_price_next": {
+        "default": "mdi:cash-clock"
+      },
+      "energy_price_category": {
+        "default": "mdi:tag-outline"
+      },
+      "price_forecast_4h": {
+        "default": "mdi:chart-timeline-variant"
+      },
+      "price_forecast_24h": {
+        "default": "mdi:chart-timeline-variant"
+      },
+      "cheapest_block_start": {
+        "default": "mdi:clock-start"
+      },
+      "price_savings_potential": {
+        "default": "mdi:piggy-bank-outline"
+      },
+      "building_thermal_mass": {
+        "default": "mdi:home-thermometer-outline"
+      },
+      "building_heat_loss": {
+        "default": "mdi:home-export-outline"
+      },
+      "building_time_constant": {
+        "default": "mdi:timer-sand"
+      },
+      "building_solar_gain": {
+        "default": "mdi:weather-sunny"
+      },
+      "building_emitter_delay": {
+        "default": "mdi:radiator"
+      },
+      "building_confidence": {
+        "default": "mdi:brain"
+      },
+      "building_model_diagnostics": {
+        "default": "mdi:stethoscope"
+      },
+      "building_insight_insulation": {
+        "default": "mdi:home-alert-outline"
+      },
+      "building_insight_preheating": {
+        "default": "mdi:home-clock-outline"
+      },
+      "building_insight_thermal_storage": {
+        "default": "mdi:battery-heart-variant"
+      },
+      "building_insight_profile": {
+        "default": "mdi:home-search-outline"
+      },
+      "building_insights_diagnostics": {
+        "default": "mdi:lightbulb-on-outline"
+      },
+      "forecast_advice": {
+        "default": "mdi:weather-partly-cloudy"
+      },
+      "optimal_delay": {
+        "default": "mdi:timer-outline"
+      },
+      "forecast_cop_correction": {
+        "default": "mdi:weather-windy"
+      },
+      "adaptive_diagnostics": {
+        "default": "mdi:tune-variant"
+      },
+      "adaptive_simulated_target": {
+        "default": "mdi:thermometer-auto"
+      },
+      "recommended_setpoint": {
+        "default": "mdi:thermometer-check"
+      },
+      "performance_score": {
+        "default": "mdi:speedometer"
+      },
+      "defrost_count_24h": {
+        "default": "mdi:snowflake-melt"
+      },
+      "defrost_minutes_24h": {
+        "default": "mdi:snowflake-melt"
+      },
+      "energy_cost_hourly": {
+        "default": "mdi:cash-clock"
+      },
+      "energy_cost_daily": {
+        "default": "mdi:cash-multiple"
+      }
+    },
+    "switch": {
+      "power": {
+        "default": "mdi:power"
+      },
+      "heat_pump_enabled": {
+        "default": "mdi:heat-pump"
+      },
+      "electric_heater_enabled": {
+        "default": "mdi:heating-coil"
+      },
+      "vacation": {
+        "default": "mdi:beach"
+      },
+      "disinfection": {
+        "default": "mdi:bacteria-outline"
+      },
+      "adaptive_control": {
+        "default": "mdi:robot-outline"
+      },
+      "apply_adaptive_setpoint": {
+        "default": "mdi:thermometer-auto"
+      }
+    },
+    "water_heater": {
+      "hot_water": {
+        "default": "mdi:water-boiler"
+      },
+      "dhw_heat_pump": {
+        "default": "mdi:water-boiler"
+      }
+    },
+    "button": {
+      "reset_building_model": {
+        "default": "mdi:restart"
+      },
+      "reset_external_energy_total": {
+        "default": "mdi:counter"
+      },
+      "reset_external_energy_daily": {
+        "default": "mdi:counter"
+      }
+    }
+  },
+  "services": {
+    "set_external_value": {
+      "service": "mdi:import"
+    },
+    "set_energy_prices": {
+      "service": "mdi:cash"
+    },
+    "calculate_curve_value": {
+      "service": "mdi:chart-bell-curve-cumulative"
+    },
+    "calculate_linear_heating_curve": {
+      "service": "mdi:chart-line-variant"
+    },
+    "calculate_time_based_value": {
+      "service": "mdi:clock-time-four-outline"
+    },
+    "calculate_preheat_time": {
+      "service": "mdi:home-clock-outline"
+    },
+    "get_seasonal_mode": {
+      "service": "mdi:calendar-range"
+    },
+    "generate_performance_report": {
+      "service": "mdi:file-chart-outline"
+    },
+    "force_insight_analysis": {
+      "service": "mdi:lightbulb-on-outline"
+    }
+  }
+}

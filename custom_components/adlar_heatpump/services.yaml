@@ -1,0 +1,141 @@
+set_external_value:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: adlar_heatpump
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: adlar_heatpump
+    kind:
+      required: true
+      selector:
+        select:
+          translation_key: external_value_kind
+          options:
+            - indoor_temperature
+            - outdoor_temperature
+            - power
+            - flow
+            - wind_speed
+            - solar_power
+            - solar_radiation
+    value:
+      required: true
+      selector:
+        number:
+          min: -100
+          max: 100000
+          step: any
+          mode: box
+
+set_energy_prices:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: adlar_heatpump
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: adlar_heatpump
+    prices:
+      required: true
+      example: "[0.21, 0.19, 0.18]"
+      selector:
+        object:
+
+calculate_curve_value:
+  fields:
+    input_value:
+      required: true
+      example: "5"
+      selector:
+        text:
+    curve:
+      required: true
+      example: "< -10 : 55, < 0 : 50, < 10 : 45, default : 35"
+      selector:
+        text:
+          multiline: true
+
+calculate_linear_heating_curve:
+  fields:
+    outdoor_temp:
+      required: true
+      example: "5"
+      selector:
+        text:
+    reference_temp:
+      required: true
+      selector:
+        number:
+          min: 20
+          max: 70
+          step: 1
+          unit_of_measurement: "°C"
+    slope_grade:
+      required: true
+      selector:
+        number:
+          min: -20
+          max: 0
+          step: 1
+
+calculate_time_based_value:
+  fields:
+    schedule:
+      required: true
+      example: "06:00-09:00: 21, 09:00-17:00: 19, default: 18"
+      selector:
+        text:
+          multiline: true
+
+calculate_preheat_time:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: adlar_heatpump
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: adlar_heatpump
+    target_indoor_temp:
+      required: true
+      selector:
+        number:
+          min: 16
+          max: 28
+          step: 0.5
+          unit_of_measurement: "°C"
+    target_clock_time:
+      required: true
+      example: "07:00"
+      selector:
+        text:
+
+get_seasonal_mode:
+
+generate_performance_report:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: adlar_heatpump
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: adlar_heatpump
+
+force_insight_analysis:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: adlar_heatpump
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: adlar_heatpump

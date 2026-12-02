@@ -1,0 +1,58 @@
+[project]
+name = "adlar-heatpump-ha"
+version = "0.1.0"
+description = "Home Assistant custom integration for Adlar heat pumps (Tuya local)"
+requires-python = ">=3.14"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Let Home Assistant install its httpx alias before respx is imported.
+addopts = "-p no:respx"
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+src = ["custom_components", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "A", "ASYNC", "B", "BLE", "C4", "D", "E", "F", "G", "I", "LOG", "N", "PERF",
+    "PIE", "PL", "PT", "RET", "RUF", "S", "SIM", "T20", "TC", "UP", "W",
+]
+# Same exemptions as Home Assistant core: E501 (the formatter owns line length), PLR0915, the
+# composite-assert / broad-raises pytest rules PT011 and PT018, and N818 (HA's config-flow
+# exception names CannotConnect / InvalidKey).
+ignore = [
+    "D203", "D213", "E501", "N818", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR2004",
+    "PT011", "PT018", "S101", "TC001", "TC002", "TC003",
+]
+# Typographic signs used on purpose in docstrings and in reason texts copied from the TS app.
+allowed-confusables = ["×", "−", "–"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "PLC0415", "S"]
+# Ported functions keep the positional signatures of the TypeScript originals (parity tests).
+"custom_components/adlar_heatpump/core/**" = ["PLR0917"]
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+known-first-party = ["custom_components"]
+combine-as-imports = true
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+warn_unused_ignores = true
+ignore_missing_imports = false
+
+[[tool.mypy.overrides]]
+module = ["tinytuya", "tinytuya.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_untyped_calls = false

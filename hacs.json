@@ -1,0 +1,5 @@
+{
+  "name": "Adlar Heat Pump (Tuya local)",
+  "homeassistant": "2026.11.0",
+  "render_readme": true
+}

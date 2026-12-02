@@ -1,0 +1,7 @@
+# Test / lint toolchain for the Home Assistant integration (Python 3.14).
+# NOTE: pytest-homeassistant-custom-component is deprecated/broken; use pytest-homeassistant.
+homeassistant==2026.11.3
+pytest-homeassistant==2026.11.3
+tinytuya==1.21.2
+ruff
+mypy
