@@ -183,6 +183,16 @@
               "heartbeat_interval": "Secondes entre les messages keep-alive sur la connexion locale."
             }
           },
+          "installation": {
+            "name": "Installation",
+            "description": "Comment cette pompe à chaleur est installée.",
+            "data": {
+              "hot_water_tank": "Cette pompe à chaleur chauffe un ballon d'eau chaude"
+            },
+            "data_description": {
+              "hot_water_tank": "Désactivez si la pompe à chaleur chauffe (ou refroidit) uniquement la maison. Les entités d'eau chaude, les options d'eau chaude et les modes de fonctionnement avec eau chaude sont alors supprimés. Rien n'est envoyé à la pompe à chaleur."
+            }
+          },
           "sources": {
             "name": "Entités sources",
             "description": "Entités Home Assistant qui fournissent des mesures externes aux fonctions intelligentes.",

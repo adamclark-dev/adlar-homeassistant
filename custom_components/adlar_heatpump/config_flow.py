@@ -17,6 +17,7 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import SectionConfig, section
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -46,6 +47,7 @@ from .const import (
     CONF_CLOUD_DEVICE,
     CONF_DEVICE_ID,
     CONF_HEARTBEAT_INTERVAL,
+    CONF_HOT_WATER_TANK,
     CONF_LOCAL_KEY,
     CONF_MODEL,
     CONF_PROTOCOL_VERSION,
@@ -59,9 +61,10 @@ from .const import (
     PROTOCOL_CHOICES,
     SECTION_ADVANCED,
     SECTION_CONNECTION,
+    SECTION_INSTALLATION,
 )
 from .discovery import LanDevice, async_find_on_lan, find_on_lan
-from .profiles import PROFILES, get_profile
+from .profiles import PROFILES, dhw_enabled, get_profile
 from .smart.const import SECTION_SOURCES, SOURCE_PRICE, source_option
 from .smart.options import smart_option_sections
 from .smart.price_source import rejected_price_entity
@@ -522,6 +525,19 @@ class AdlarOptionsFlow(OptionsFlowWithReload):
             else:
                 return self.async_create_entry(data={**self.config_entry.options, **user_input})
         profile = get_profile(self.config_entry.data[CONF_MODEL])
+        installation: dict[Any, Any] = {}
+        if profile.dhw_optional:
+            installation[probatio.Optional(SECTION_INSTALLATION)] = section(
+                probatio.Schema(
+                    {probatio.Optional(CONF_HOT_WATER_TANK, default=True): BooleanSelector()}
+                ),
+                SectionConfig(collapsed=False),
+            )
+        # the hot water options only apply while the unit heats a tank (stored value; a
+        # change takes effect after the reload that saving the options triggers)
+        features = profile.features
+        if not dhw_enabled(profile, self.config_entry.options):
+            features = features - {"dhw"}
         schema = probatio.Schema(
             {
                 probatio.Required(SECTION_CONNECTION): section(
@@ -543,7 +559,8 @@ class AdlarOptionsFlow(OptionsFlowWithReload):
                     ),
                     SectionConfig(collapsed=True),
                 ),
-                **smart_option_sections(self.hass, profile.features),
+                **installation,
+                **smart_option_sections(self.hass, features),
             }
         )
         return self.async_show_form(

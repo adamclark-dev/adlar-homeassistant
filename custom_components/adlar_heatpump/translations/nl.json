@@ -183,6 +183,16 @@
               "heartbeat_interval": "Seconden tussen keep-alive-berichten op de lokale verbinding."
             }
           },
+          "installation": {
+            "name": "Installatie",
+            "description": "Hoe deze warmtepomp is geïnstalleerd.",
+            "data": {
+              "hot_water_tank": "Deze warmtepomp verwarmt een warmwaterboiler"
+            },
+            "data_description": {
+              "hot_water_tank": "Zet dit uit als de warmtepomp alleen het huis verwarmt (of koelt). De warmwater-entiteiten, de warmwateropties en de bedrijfsmodi met warm water verdwijnen dan. Er wordt niets naar de warmtepomp gestuurd."
+            }
+          },
           "sources": {
             "name": "Bronentiteiten",
             "description": "Home Assistant-entiteiten die externe metingen aan de slimme functies leveren.",

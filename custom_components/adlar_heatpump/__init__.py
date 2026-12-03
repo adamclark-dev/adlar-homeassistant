@@ -11,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
@@ -32,8 +32,10 @@ from .coordinator import AdlarCoordinator
 from .discovery import DeviceRediscovery, async_find_device_ip, async_store_host
 from .problems import ProblemMonitor
 from .profiles import Profile, get_profile
+from .sensor import HOT_WATER
 from .smart import async_remove_smart_store, async_setup_smart
 from .tuya_client import TuyaErrorKind, TuyaLocalClient
+from .water_heater import WATER_HEATER_KEY
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -121,6 +123,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdlarConfigEntry) -> boo
 
     entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, _async_stop))
 
+    if not coordinator.dhw_enabled:
+        _async_remove_dhw_entities(hass, entry, coordinator)
+
     try:
         # smart features register their entity providers before the platforms are set up
         await async_setup_smart(hass, entry)
@@ -135,6 +140,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdlarConfigEntry) -> boo
     entry.runtime_data.problems = problems
     entry.async_on_unload(problems.async_stop)
     return True
+
+
+@callback
+def _async_remove_dhw_entities(
+    hass: HomeAssistant, entry: AdlarConfigEntry, coordinator: AdlarCoordinator
+) -> None:
+    """Remove the registry entries of the hot water entities (option "heats a tank" off).
+
+    Matched by unique id only; switching the option on again recreates them with the same
+    unique ids.
+    """
+    profile = coordinator.profile
+    keys = {
+        WATER_HEATER_KEY,
+        *(defn.key for defn in profile.dps if defn.dhw_only),
+        *(defn.key for defn in HOT_WATER),
+    }
+    unique_ids = {f"{coordinator.device_id}_{key}" for key in keys}
+    registry = er.async_get(hass)
+    for reg in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if reg.unique_id in unique_ids:
+            _LOGGER.debug("Removing %s: the unit does not heat a hot water tank", reg.entity_id)
+            registry.async_remove(reg.entity_id)
 
 
 async def _async_follow_new_address(

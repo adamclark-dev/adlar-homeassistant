@@ -183,6 +183,16 @@
               "heartbeat_interval": "Seconds between keep-alive messages on the local connection."
             }
           },
+          "installation": {
+            "name": "Installation",
+            "description": "How this heat pump is installed.",
+            "data": {
+              "hot_water_tank": "This heat pump heats a hot water tank"
+            },
+            "data_description": {
+              "hot_water_tank": "Turn off when the heat pump only heats (or cools) the house. The hot water entities, the hot water options and the hot water operating modes are then removed. Nothing is sent to the heat pump."
+            }
+          },
           "sources": {
             "name": "Source entities",
             "description": "Home Assistant entities that feed external measurements to the smart features.",

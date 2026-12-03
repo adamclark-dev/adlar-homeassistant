@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import AdlarCoordinator
-from .entity import AdlarDpsEntity, dps_definitions, extra_entities
+from .entity import AdlarDpsEntity, dps_definitions, extra_entities, select_options
 from .profiles import DpsDef
 
 if TYPE_CHECKING:
@@ -43,11 +43,11 @@ class AdlarDpsSelect(AdlarDpsEntity, SelectEntity):
     def __init__(self, coordinator: AdlarCoordinator, defn: DpsDef) -> None:
         """Initialise from a DPS definition."""
         super().__init__(coordinator, defn)
-        self._attr_options = [opt.key for opt in defn.options or ()]
+        self._attr_options = select_options(coordinator, defn)
 
     @property
     def current_option(self) -> str | None:
-        """Return the current option (None for unknown device values)."""
+        """Return the current option (None for unknown or hidden device values)."""
         value = self.dps_value
         return value if value in self._attr_options else None
 

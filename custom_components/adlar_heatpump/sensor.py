@@ -56,7 +56,7 @@ async def async_setup_entry(
             AdlarIntervalPowerSensor(coordinator, profile.power_total_key, profile.energy_total_key)
         )
     tank = profile.find(profile.tank_temperature_key or "")
-    if tank is not None and coordinator.has_dp(tank.dp):
+    if tank is not None and coordinator.has_dp(tank.dp) and coordinator.dhw_enabled:
         settings = flatten_options(entry.options)
         entities.extend(
             AdlarHotWaterSensor(coordinator, defn, tank.key, settings) for defn in HOT_WATER

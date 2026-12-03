@@ -183,6 +183,16 @@
               "heartbeat_interval": "Sekunden zwischen Keep-alive-Nachrichten auf der lokalen Verbindung."
             }
           },
+          "installation": {
+            "name": "Installation",
+            "description": "Wie diese Wärmepumpe installiert ist.",
+            "data": {
+              "hot_water_tank": "Diese Wärmepumpe beheizt einen Warmwasserspeicher"
+            },
+            "data_description": {
+              "hot_water_tank": "Ausschalten, wenn die Wärmepumpe nur das Haus heizt (oder kühlt). Die Warmwasser-Entitäten, die Warmwasser-Optionen und die Betriebsarten mit Warmwasser werden dann entfernt. An die Wärmepumpe wird nichts gesendet."
+            }
+          },
           "sources": {
             "name": "Quell-Entitäten",
             "description": "Home Assistant-Entitäten, die externe Messwerte an die smarten Funktionen liefern.",

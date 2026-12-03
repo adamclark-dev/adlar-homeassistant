@@ -105,7 +105,9 @@ FAULT_OPTIONS = (
 )
 
 
-def _temp(dp: int, key: str, *, diagnostic: bool = False, enabled: bool = True) -> DpsDef:
+def _temp(
+    dp: int, key: str, *, diagnostic: bool = False, enabled: bool = True, dhw_only: bool = False
+) -> DpsDef:
     return DpsDef(
         dp=dp,
         key=key,
@@ -117,6 +119,7 @@ def _temp(dp: int, key: str, *, diagnostic: bool = False, enabled: bool = True) 
         entity_category="diagnostic" if diagnostic else None,
         enabled_default=enabled,
         suggested_display_precision=0,
+        dhw_only=dhw_only,
     )
 
 
@@ -161,6 +164,7 @@ AURORA_DPS: tuple[DpsDef, ...] = (
         writable=True,
         options=HOT_WATER_CURVE_OPTIONS,
         entity_category="config",
+        dhw_only=True,
     ),
     DpsDef(
         dp=13,
@@ -181,6 +185,7 @@ AURORA_DPS: tuple[DpsDef, ...] = (
         step=1,
         write_int=True,
         unit=C,
+        dhw_only=True,
     ),
     DpsDef(
         dp=106,
@@ -280,7 +285,7 @@ AURORA_DPS: tuple[DpsDef, ...] = (
     _temp(35, "high_pressure_temperature", diagnostic=True),
     _temp(36, "low_pressure_temperature", diagnostic=True),
     _temp(37, "condenser_temperature", diagnostic=True),
-    _temp(38, "tank_temperature"),
+    _temp(38, "tank_temperature", dhw_only=True),
     DpsDef(
         dp=39,
         key="water_flow",

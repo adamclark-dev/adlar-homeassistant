@@ -64,12 +64,22 @@ class AdlarDpsEntity(AdlarEntity):
 
 
 def dps_definitions(coordinator: AdlarCoordinator, platform: str) -> list[DpsDef]:
-    """Definitions of a platform that apply to this device."""
+    """Definitions of a platform that apply to this device (DHW-only ones need DHW)."""
     return [
         defn
         for defn in coordinator.profile.for_platform(platform)  # type: ignore[arg-type]
-        if coordinator.has_dp(defn.dp)
+        if coordinator.has_dp(defn.dp) and (coordinator.dhw_enabled or not defn.dhw_only)
     ]
+
+
+def select_options(coordinator: AdlarCoordinator, defn: DpsDef) -> list[str]:
+    """Options of an enum select; without DHW the combined mode drops its hot water modes."""
+    keys = [opt.key for opt in defn.options or ()]
+    climate = coordinator.profile.climate
+    if coordinator.dhw_enabled or climate is None or climate.mode.key != defn.key:
+        return keys
+    components = climate.mode.components
+    return [key for key in keys if not ((comp := components.get(key)) and comp.dhw)]
 
 
 def extra_entities(entry: AdlarConfigEntry, platform: Platform) -> list[Entity]:

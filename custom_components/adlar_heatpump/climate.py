@@ -10,6 +10,9 @@ Changing the HVAC mode keeps the hot-water part of the mode (the water heater en
 controls that part) and the radiator / floor-heating choice; switching the climate off
 while hot water is active selects the hot-water-only mode instead of powering the unit
 off. The raw mode select and the power switch remain available for full control.
+
+When the entry's "heats a hot water tank" option is off, mode changes never include hot
+water (a hot water mode the device is still in is replaced by the space-only mode).
 """
 
 from __future__ import annotations
@@ -140,9 +143,9 @@ class AdlarClimate(AdlarEntity, ClimateEntity):
         return None
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Set the space conditioning mode, keeping the hot-water part."""
+        """Set the space conditioning mode, keeping the hot-water part (if DHW is used)."""
         power, comp = mode_state(self.coordinator, self._def.mode, self._def.power_dp)
-        dhw = bool(power and comp is not None and comp.dhw)
+        dhw = self.coordinator.dhw_enabled and bool(power and comp is not None and comp.dhw)
         await async_write_mode(
             self.coordinator,
             self._def.mode,

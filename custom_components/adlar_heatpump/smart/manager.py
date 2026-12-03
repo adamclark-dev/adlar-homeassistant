@@ -363,7 +363,7 @@ class SmartManager:
         tank = profile.find(profile.tank_temperature_key or "")
         state = profile.find(HW_COMPRESSOR_STATE_KEY)
         return (
-            "dhw" in profile.features
+            self.coordinator.dhw_enabled
             and tank is not None
             and has(tank.dp)
             and state is not None

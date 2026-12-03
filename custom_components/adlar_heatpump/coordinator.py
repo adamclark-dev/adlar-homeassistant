@@ -44,7 +44,7 @@ from .const import (
     MANUFACTURER,
     STORAGE_VERSION,
 )
-from .profiles import DpsValueError, Profile, decode, encode
+from .profiles import DpsValueError, Profile, decode, dhw_enabled, encode
 from .profiles.base import IntervalEnergyDef, scale_number
 from .tuya_client import TuyaClientError, TuyaErrorKind, TuyaLocalClient
 
@@ -177,6 +177,8 @@ class AdlarCoordinator(DataUpdateCoordinator[dict[int, Any]]):
         self.profile = profile
         self.client = client
         self.device_id: str = entry.data[CONF_DEVICE_ID]
+        # hot water side used (option "heats a hot water tank"; changing it reloads the entry)
+        self.dhw_enabled = dhw_enabled(profile, entry.options)
         self._dps_listeners: list[DpsListener] = []
         self._energy: dict[str, IntervalEnergyAccumulator] = {
             energy.key: IntervalEnergyAccumulator(energy.interval_minutes)

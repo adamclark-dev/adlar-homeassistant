@@ -124,6 +124,7 @@ is tested before the entry is created. Host, local key and model can later be ch
 | Section | What it does |
 | --- | --- |
 | Connection | Heartbeat interval of the local connection. |
+| Installation | Aurora II only: *This heat pump heats a hot water tank* (on by default), see [Heat pumps without a hot water tank](#heat-pumps-without-a-hot-water-tank). |
 | Source entities | Other HA entities that feed the smart features: indoor temperature, outdoor temperature, external power meter (W), water flow (L/min), wind speed (km/h), solar power (W), solar radiation (W/m²) and the electricity price entity. |
 | COP calculation | Enable COP, force a calculation method, outlier detection and its limits. |
 | Adaptive control | Enable adaptive control, control mode (classic or positional), setpoint limits, heating curve, PI tuning, coast mode and the priority weights (comfort/efficiency/cost/thermal). |
@@ -139,6 +140,21 @@ is tested before the entry is created. Host, local key and model can later be ch
 
 Source values older than one hour are ignored (indoor temperature restored after a restart stays
 valid for four hours).
+
+### Heat pumps without a hot water tank
+
+An Aurora II that only heats (or cools) the house can turn off **Installation → This heat pump
+heats a hot water tank**. After saving, the integration reloads and:
+
+- removes the *Hot water* water heater, the *Tank temperature* sensor, the *Hot water curve*
+  select and the hot water estimate sensors (also from the entity registry);
+- hides the *Hot water estimate* options section;
+- drops the modes with hot water (*Hot water*, *Heating + hot water*, ...) from the operating mode
+  select, and climate mode changes never switch hot water on.
+
+Nothing is sent to the heat pump when you change the option. If the unit is still in a mode with
+hot water, the operating mode select shows it as unknown until you pick another mode. Turning the
+option on again brings the entities back with their previous entity IDs.
 
 ## Entities
 

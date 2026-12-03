@@ -89,6 +89,8 @@ class DpsDef:
     expose_raw: bool = False
     # button: raw-compatible value written when pressed
     press_value: Any = None
+    # only exposed when the unit heats a hot water tank (option of space-heating profiles)
+    dhw_only: bool = False
 
     @property
     def tkey(self) -> str:
@@ -214,6 +216,11 @@ class Profile:
                 raise ValueError(f"Duplicate DPS key {defn.key} in profile {self.id}")
             by_key[defn.key] = defn
         object.__setattr__(self, "_by_key", by_key)
+
+    @property
+    def dhw_optional(self) -> bool:
+        """Space heating and hot water: the hot water tank can be switched off (options)."""
+        return {"space_heating", "dhw"} <= self.features
 
     def get(self, key: str) -> DpsDef:
         """Return the definition with this key (KeyError if unknown)."""

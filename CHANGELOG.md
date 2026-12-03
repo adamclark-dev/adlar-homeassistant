@@ -4,6 +4,17 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-03
+
+### Added
+
+- Aurora II: option *This heat pump heats a hot water tank* (new *Installation* options section,
+  on by default). Turned off, the hot water entities (water heater, tank temperature, hot water
+  curve, hot water estimate sensors) are not created and their entity registry entries are
+  removed, the hot water options are hidden, the operating mode select no longer offers the modes
+  with hot water and climate mode changes never switch hot water on. Nothing is written to the
+  heat pump when the option changes; turning it on again restores the entities.
+
 ## [0.4.0] - 2026-12-03
 
 ### Added

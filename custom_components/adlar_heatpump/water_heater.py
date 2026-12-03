@@ -38,16 +38,18 @@ if TYPE_CHECKING:
 
 PARALLEL_UPDATES = 1
 
+WATER_HEATER_KEY = "water_heater"  # unique-id key
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: AdlarConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the water heater entity when the profile has one."""
+    """Set up the water heater entity when the profile has one and DHW is used."""
     coordinator = entry.runtime_data.coordinator
     entities: list[Any] = []
-    if (heater := coordinator.profile.water_heater) is not None:
+    if (heater := coordinator.profile.water_heater) is not None and coordinator.dhw_enabled:
         entities.append(AdlarWaterHeater(coordinator, heater))
     async_add_entities([*entities, *extra_entities(entry, Platform.WATER_HEATER)])
 
@@ -60,7 +62,7 @@ class AdlarWaterHeater(AdlarEntity, WaterHeaterEntity):
 
     def __init__(self, coordinator: AdlarCoordinator, heater: WaterHeaterDef) -> None:
         """Initialise from the profile water heater definition."""
-        super().__init__(coordinator, "water_heater")
+        super().__init__(coordinator, WATER_HEATER_KEY)
         self._def = heater
         profile = coordinator.profile
         if heater.is_main:

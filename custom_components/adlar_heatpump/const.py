@@ -18,6 +18,9 @@ CONF_MODEL: Final = "model"
 SECTION_ADVANCED: Final = "advanced"
 SECTION_CONNECTION: Final = "connection"
 CONF_HEARTBEAT_INTERVAL: Final = "heartbeat_interval"
+# Installation (profiles with space heating and hot water, see profiles.dhw_enabled)
+SECTION_INSTALLATION: Final = "installation"
+CONF_HOT_WATER_TANK: Final = "hot_water_tank"
 # Smart Life / Tuya Smart sign-in (config flow only, never stored in an entry)
 CONF_USER_CODE: Final = "user_code"
 CONF_CLOUD_DEVICE: Final = "device"
