@@ -4,6 +4,22 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-03
+
+### Added
+
+- Fjord: hot water efficiency estimate per compressor heating cycle, from the tank temperature
+  rise, the tank volume and the reported compressor and heater energy. New sensors *Hot water
+  COP (last cycle)*, *Hot water COP (7 days)* and *Hot water heat delivered*. Cycles in which the
+  electric heater ran, hot water was clearly drawn, or data was missing are not counted.
+- The integration finds the heat pump again when its IP address changes: after repeated
+  connection errors it listens for the unit's broadcast on the local network (at most once per
+  10 minutes), reconnects at the new address and stores it. This also runs once at startup when
+  the stored address does not answer.
+- Repairs: a warning when the heat pump has been unreachable for 30 minutes and was not found on
+  the local network, with network and Docker tips.
+- Diagnostics: rediscovery counters and last result, and the hot water COP state.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

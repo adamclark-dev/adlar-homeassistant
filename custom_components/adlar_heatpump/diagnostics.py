@@ -49,6 +49,7 @@ async def async_get_config_entry_diagnostics(
             "reconnects": client.reconnects,
             "last_error": str(client.last_error) if client.last_error else None,
         },
+        "rediscovery": runtime.rediscovery.diagnostics() if runtime.rediscovery else None,
         "present_dps": sorted(coordinator.present_dps or ()),
         "unknown_dps": sorted(set(coordinator.dps) - profile.known_dps),
         "dps": {str(dp): value for dp, value in sorted(coordinator.dps.items())},

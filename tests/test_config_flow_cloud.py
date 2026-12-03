@@ -27,9 +27,7 @@ from custom_components.adlar_heatpump.cloud import (
     TUYA_CLIENT_ID,
     TUYA_SCHEMA,
     CloudDevice,
-    LanDevice,
     guess_model,
-    protocol_from_version,
 )
 from custom_components.adlar_heatpump.const import (
     CONF_DEVICE_ID,
@@ -39,6 +37,7 @@ from custom_components.adlar_heatpump.const import (
     DOMAIN,
     SECTION_ADVANCED,
 )
+from custom_components.adlar_heatpump.discovery import LanDevice, protocol_from_version
 
 from .conftest import DEVICE_ID, HOST, LOCAL_KEY, FakeTuya, make_entry, wait_for
 
@@ -129,7 +128,7 @@ def cloud() -> Generator[CloudMocks]:
         patch(
             "custom_components.adlar_heatpump.cloud.Manager", return_value=manager
         ) as manager_cls,
-        patch("custom_components.adlar_heatpump.cloud.tinytuya.find_device", find),
+        patch("custom_components.adlar_heatpump.discovery.tinytuya.find_device", find),
     ):
         yield CloudMocks(login, manager_cls, manager, find)
 

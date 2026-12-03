@@ -319,6 +319,15 @@
       },
       "hot_water_energy_stored": {
         "default": "mdi:water-boiler"
+      },
+      "hot_water_cop_last_cycle": {
+        "default": "mdi:water-thermometer"
+      },
+      "hot_water_cop_7d": {
+        "default": "mdi:water-thermometer-outline"
+      },
+      "hot_water_heat_delivered": {
+        "default": "mdi:water-boiler"
       }
     },
     "switch": {

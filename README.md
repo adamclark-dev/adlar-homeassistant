@@ -186,6 +186,8 @@ Fjord Pro / Fjord I/II:
 - **Button** — *Start disinfection*. This heats the tank to a high temperature (legionella
   protection): the water at the taps can be very hot for a while.
 - **Numbers** — differentials, electric heater setpoint, PV setpoints, vacation days.
+- **Hot water efficiency (estimate)** — *Hot water COP (last cycle)*, *Hot water COP (7 days)*
+  and *Hot water heat delivered*, see [Fjord hot water efficiency](#fjord-hot-water-efficiency-estimate).
 
 New Fjord installations hide entities that are rarely needed: the differentials, the PV setpoints
 and differentials, probes 2–4, the auxiliary, heat pump, circulation pump and fan states, and the
@@ -200,6 +202,35 @@ Both models:
   usable water. The assumptions (tank volume, cold water, shower temperature, flow and duration)
   are options and are shown as attributes.
 - **Cheap hours** — binary sensor (when an electricity price entity is set), see below.
+
+## Fjord hot water efficiency (estimate)
+
+The Fjord does not report the heat it produces, so the integration **estimates** the hot water
+COP per compressor heating cycle:
+
+- A cycle starts when the compressor starts and ends when it stops (a defrost in between does
+  not end it). The heat is the rise of the tank temperature × the tank volume (the *Tank volume*
+  hot water option, default 200 L) × 4.186 kJ/(L·K); the electricity is the compressor (plus
+  electric heater) energy the unit reported for the cycle.
+- The unit reports its energy per 15-minute interval, at the end of each interval, so a cycle is
+  counted up to about 20 minutes after it ended (at the latest after 35 minutes).
+- A cycle is not counted when the electric heater ran, the temperature rose less than 2 K, it
+  used less than 0.05 kWh, it was shorter than 10 minutes, the result is outside COP 0.8–8, data
+  was missing, the connection dropped during the cycle, or the next cycle started too soon to tell
+  their energy apart. The *Hot water COP (7 days)* sensor shows the reason for the last rejected
+  cycle as an attribute.
+
+Sensors: *Hot water COP (last cycle)* (with heat, electricity, temperature rise, duration and end
+time as attributes), *Hot water COP (7 days)* (total heat ÷ total electricity of the counted
+cycles of the last 7 days) and *Hot water heat delivered* (kWh, a running total of the counted
+cycles).
+
+Limits: the tank has one temperature sensor and the model assumes a fully mixed tank, so
+stratification makes single cycles read high or low; hot water drawn while heating lowers the
+figure (the heat left the tank); the temperature is reported in whole degrees, so short cycles
+are less accurate; standby losses are ignored. Treat it as a trend indicator, not a measurement.
+Cycles that were running during a restart are skipped. Aurora II has a real COP calculation and
+does not get these sensors.
 
 ## Cheap hours and the hot water blueprint
 
@@ -225,6 +256,24 @@ The integration raises repair issues under **Settings → System → Repairs**:
 - **Compressor stopped** (Fjord, error): the compressor stopped on low pressure, high pressure or
   a sensor fault, with possible causes. It disappears when the compressor runs again.
 - **Heat pump fault** (Aurora, error): while the unit reports a fault code.
+- **Heat pump unreachable** (warning): the heat pump has been unreachable for 30 minutes and was
+  not found on the local network either. See [IP address changes](#ip-address-changes). It
+  disappears as soon as the heat pump is reachable again.
+
+## IP address changes
+
+When the connection keeps failing with network errors (three attempts in a row), the integration
+listens for the heat pump's UDP broadcast (up to about 20 seconds, at most once per 10 minutes).
+If the unit answers from a new IP address, for example after the router handed out a different
+DHCP lease, the integration switches to that address, reconnects at once and stores the new
+address in the entry (no reload, no lost history). The same check runs once when the integration
+starts and the heat pump cannot be reached at its stored address. Wrong local keys or protocol
+versions never trigger a scan; they have their own repair issue.
+
+The scan only works when the heat pump's broadcasts (UDP ports 6666, 6667 and 7000) reach Home
+Assistant: same network / VLAN, and host networking when Home Assistant runs in Docker. Otherwise
+use **Reconfigure** to enter the new address. Reserving a fixed IP address for the heat pump in
+your router (DHCP reservation) is still recommended.
 
 ## Adaptive control and the "Apply adaptive setpoint" switch
 

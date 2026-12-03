@@ -1082,6 +1082,15 @@
       },
       "last_disinfection": {
         "name": "Letzte Desinfektion"
+      },
+      "hot_water_cop_last_cycle": {
+        "name": "Warmwasser-COP (letzter Zyklus)"
+      },
+      "hot_water_cop_7d": {
+        "name": "Warmwasser-COP (7 Tage)"
+      },
+      "hot_water_heat_delivered": {
+        "name": "Gelieferte Warmwasserwärme"
       }
     },
     "switch": {
@@ -1230,6 +1239,10 @@
     "device_fault": {
       "title": "{name} meldet eine Störung",
       "description": "{name} meldet den Störungscode {code}: {fault}.\n\nDiese Meldung verschwindet, sobald die Wärmepumpe die Störung nicht mehr meldet. Bleibt sie bestehen, prüfe das Gerät oder wende dich an deinen Installateur."
+    },
+    "device_unreachable": {
+      "title": "{name} ist nicht erreichbar",
+      "description": "{name} ist seit mehr als {minutes} Minuten nicht erreichbar und wurde auch im lokalen Netzwerk nicht gefunden (sie könnte eine neue IP-Adresse haben).\n\nPrüfe, ob:\n- die Wärmepumpe Strom hat und mit dem WLAN verbunden ist (sie wird in der Smart Life- / Tuya Smart-App als online angezeigt);\n- sie im selben Netzwerk / VLAN wie Home Assistant ist: ihre UDP-Broadcasts auf den Ports 6666, 6667 und 7000 müssen Home Assistant erreichen (Home Assistant in Docker braucht dafür Host-Networking).\n\nWenn du die aktuelle Adresse kennst, öffne die Integration und wähle **Neu konfigurieren**, um sie einzugeben. Tipp: Reserviere im Router eine feste IP-Adresse für die Wärmepumpe (DHCP-Reservierung).\n\nDiese Meldung verschwindet, sobald die Wärmepumpe wieder erreichbar ist."
     }
   },
   "services": {

@@ -1082,6 +1082,15 @@
       },
       "last_disinfection": {
         "name": "Laatste desinfectie"
+      },
+      "hot_water_cop_last_cycle": {
+        "name": "Warmwater-COP (laatste cyclus)"
+      },
+      "hot_water_cop_7d": {
+        "name": "Warmwater-COP (7 dagen)"
+      },
+      "hot_water_heat_delivered": {
+        "name": "Geleverde warmte warm water"
       }
     },
     "switch": {
@@ -1230,6 +1239,10 @@
     "device_fault": {
       "title": "{name} meldt een storing",
       "description": "{name} meldt storingscode {code}: {fault}.\n\nDeze melding verdwijnt zodra de warmtepomp de storing niet meer meldt. Blijft de storing bestaan, controleer dan het toestel of neem contact op met je installateur."
+    },
+    "device_unreachable": {
+      "title": "{name} is niet bereikbaar",
+      "description": "{name} is al meer dan {minutes} minuten niet bereikbaar en is ook niet gevonden op het lokale netwerk (mogelijk heeft hij een nieuw IP-adres).\n\nControleer of:\n- de warmtepomp stroom heeft en met wifi verbonden is (hij staat online in de Smart Life / Tuya Smart-app);\n- hij in hetzelfde netwerk / VLAN zit als Home Assistant: zijn UDP-broadcasts op poort 6666, 6667 en 7000 moeten Home Assistant bereiken (Home Assistant in Docker heeft daarvoor host-networking nodig).\n\nAls je het huidige adres weet, open dan de integratie en kies **Opnieuw configureren** om het in te voeren. Tip: reserveer in je router een vast IP-adres voor de warmtepomp (DHCP-reservering).\n\nDeze melding verdwijnt zodra de warmtepomp weer bereikbaar is."
     }
   },
   "services": {

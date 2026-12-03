@@ -39,8 +39,6 @@ from .cloud import (
     CloudDevice,
     CloudError,
     CloudLogin,
-    LanDevice,
-    find_on_lan,
     guess_model,
     list_devices,
 )
@@ -62,6 +60,7 @@ from .const import (
     SECTION_ADVANCED,
     SECTION_CONNECTION,
 )
+from .discovery import LanDevice, async_find_on_lan, find_on_lan
 from .profiles import PROFILES, get_profile
 from .smart.const import SECTION_SOURCES, SOURCE_PRICE, source_option
 from .smart.options import smart_option_sections
@@ -479,15 +478,10 @@ class AdlarConfigFlow(ConfigFlow, domain=DOMAIN):
         return await self.async_step_pick_device()
 
     async def _async_find_on_lan(self, device_id: str) -> LanDevice:
-        """Run the LAN scan; any failure just leaves the address empty."""
-        try:
-            async with asyncio.timeout(LAN_DISCOVERY_TIMEOUT):
-                return await self.hass.async_add_executor_job(find_on_lan, device_id)
-        except TimeoutError:
-            _LOGGER.debug("Device %s not found on the local network in time", device_id)
-        except Exception:  # discovery is best effort (OSError, scanner errors)
-            _LOGGER.debug("Local network scan for %s failed", device_id, exc_info=True)
-        return LanDevice(None, PROTOCOL_AUTO)
+        """Run the LAN scan (shared with runtime rediscovery); failures leave the host empty."""
+        return await async_find_on_lan(
+            self.hass, device_id, timeout=LAN_DISCOVERY_TIMEOUT, scan=find_on_lan
+        )
 
     async def _async_state_labels(self) -> dict[str, str]:
         """Return the translated online / offline labels for the device list."""

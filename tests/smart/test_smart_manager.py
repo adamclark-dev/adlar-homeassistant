@@ -102,14 +102,14 @@ async def test_aurora_entities_and_power_source(hass: HomeAssistant, aurora_fake
 
 
 async def test_fjord_energy_only(hass: HomeAssistant, fjord_fake: FakeTuya) -> None:
-    """Fjord profiles get energy tracking only (no COP / adaptive / building)."""
+    """Fjord profiles get energy tracking and the hot water COP estimate only (no adaptive)."""
     hass.states.async_set(POWER, "800", {ATTR_UNIT_OF_MEASUREMENT: "W"})
     entry = smart_entry("fjord_pro", _sources(power=POWER))
     await setup_entry(hass, entry)
     manager = _manager(entry)
     assert not manager.full
     assert manager.controller is None and manager.sampler is None
-    assert manager.groups == {"energy", "cost"}
+    assert manager.groups == {"energy", "cost", "hot_water_cop"}
     assert hass.states.get(entity_id(hass, "sensor", "measured_power")).state == "800.0"
     entity_id(hass, "sensor", "external_energy_daily")
     entity_id(hass, "button", "reset_external_energy_daily")

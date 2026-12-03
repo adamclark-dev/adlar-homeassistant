@@ -1082,6 +1082,15 @@
       },
       "last_disinfection": {
         "name": "Dernière désinfection"
+      },
+      "hot_water_cop_last_cycle": {
+        "name": "COP eau chaude (dernier cycle)"
+      },
+      "hot_water_cop_7d": {
+        "name": "COP eau chaude (7 jours)"
+      },
+      "hot_water_heat_delivered": {
+        "name": "Chaleur fournie à l'eau chaude"
       }
     },
     "switch": {
@@ -1230,6 +1239,10 @@
     "device_fault": {
       "title": "{name} signale un défaut",
       "description": "{name} signale le code de défaut {code} : {fault}.\n\nCe problème disparaît lorsque la pompe à chaleur ne signale plus le défaut. S'il persiste, vérifiez l'appareil ou contactez votre installateur."
+    },
+    "device_unreachable": {
+      "title": "{name} est injoignable",
+      "description": "{name} est injoignable depuis plus de {minutes} minutes et n'a pas non plus été trouvée sur le réseau local (elle a peut-être une nouvelle adresse IP).\n\nVérifiez que :\n- la pompe à chaleur est alimentée et connectée au Wi-Fi (elle apparaît en ligne dans l'application Smart Life / Tuya Smart) ;\n- elle se trouve sur le même réseau / VLAN que Home Assistant : ses diffusions UDP sur les ports 6666, 6667 et 7000 doivent atteindre Home Assistant (Home Assistant dans Docker nécessite pour cela le mode réseau host).\n\nSi vous connaissez son adresse actuelle, ouvrez l'intégration et choisissez **Reconfigurer** pour la saisir. Astuce : réservez une adresse IP fixe pour la pompe à chaleur dans votre routeur (réservation DHCP).\n\nCe message disparaît dès que la pompe à chaleur est de nouveau joignable."
     }
   },
   "services": {

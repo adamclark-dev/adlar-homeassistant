@@ -14,7 +14,7 @@ import queue
 import threading
 import time
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
@@ -29,6 +29,7 @@ from custom_components.adlar_heatpump.const import (
     CONF_PROTOCOL_VERSION,
     DOMAIN,
 )
+from custom_components.adlar_heatpump.discovery import reset_rate_limit
 
 DEVICE_ID = "bf1234567890abcdefgh"
 LOCAL_KEY = "0123456789abcdef"
@@ -112,6 +113,8 @@ class FakeTuya:
         self.status_dps = dict(status)
         self.accepted_versions: set[float] = {3.3, 3.4, 3.5}
         self.status_error: dict[str, Any] | None = None
+        # when set, only devices created for this address answer (others get "905 offline")
+        self.reachable_host: str | None = None
         self.receive_error: dict[str, Any] | None = None
         self.pushes: queue.Queue[dict[str, Any]] = queue.Queue()
         self.writes: list[tuple[str, Any]] = []
@@ -167,10 +170,16 @@ class FakeTuyaDevice:
     def _key_ok(self) -> bool:
         return self.version in self.fake.accepted_versions
 
+    def _unreachable(self) -> bool:
+        host = self.fake.reachable_host
+        return host is not None and self.address != host
+
     def status(self, nowait: bool = False) -> dict[str, Any] | None:
         self.fake.enter()
         try:
             self.fake.status_calls += 1
+            if self._unreachable():
+                return _error("905")
             if self.fake.status_error is not None:
                 return dict(self.fake.status_error)
             if not self._key_ok():
@@ -182,6 +191,9 @@ class FakeTuyaDevice:
     def receive(self) -> dict[str, Any] | None:
         self.fake.enter()
         try:
+            if self._unreachable():
+                time.sleep(0.01)
+                return _error("905")
             if self.fake.receive_error is not None:
                 time.sleep(0.01)
                 return dict(self.fake.receive_error)
@@ -211,6 +223,19 @@ class FakeTuyaDevice:
                 self.fake.status_dps[str(index)] = value
         finally:
             self.fake.leave()
+
+
+NOT_FOUND: dict[str, Any] = {"ip": None, "version": None, "id": None, "data": {}}
+
+
+@pytest.fixture(autouse=True)
+def find_device() -> Generator[MagicMock]:
+    """Never listen for real UDP broadcasts: the LAN scan finds nothing unless a test says so."""
+    reset_rate_limit()
+    mock = MagicMock(return_value=dict(NOT_FOUND))
+    with patch("custom_components.adlar_heatpump.discovery.tinytuya.find_device", mock):
+        yield mock
+    reset_rate_limit()
 
 
 @pytest.fixture

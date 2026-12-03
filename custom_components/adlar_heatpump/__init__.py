@@ -29,10 +29,11 @@ from .const import (
     STORAGE_VERSION,
 )
 from .coordinator import AdlarCoordinator
+from .discovery import DeviceRediscovery, async_find_device_ip, async_store_host
 from .problems import ProblemMonitor
 from .profiles import Profile, get_profile
 from .smart import async_remove_smart_store, async_setup_smart
-from .tuya_client import TuyaLocalClient
+from .tuya_client import TuyaErrorKind, TuyaLocalClient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +51,7 @@ class AdlarRuntimeData:
     ``async_setup_entry`` adds ``provider(entry)`` entities next to the device entities.
     ``smart`` is the smart-features manager (``smart.manager.SmartManager``) or None.
     ``problems`` raises the repair issues and fault events (``problems.ProblemMonitor``).
+    ``rediscovery`` follows the device to a new IP address (``discovery.DeviceRediscovery``).
     """
 
     coordinator: AdlarCoordinator
@@ -58,6 +60,7 @@ class AdlarRuntimeData:
     entity_providers: dict[Platform, list[EntityProvider]] = field(default_factory=dict)
     smart: Any = None
     problems: ProblemMonitor | None = None
+    rediscovery: DeviceRediscovery | None = None
 
     @callback
     def register_entity_provider(self, platform: Platform, provider: EntityProvider) -> None:
@@ -96,10 +99,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdlarConfigEntry) -> boo
 
     try:
         # first full status(): entities exist (and are available) only after data
-        await coordinator.async_config_entry_first_refresh()
+        try:
+            await coordinator.async_config_entry_first_refresh()
+        except ConfigEntryNotReady:
+            if not await _async_follow_new_address(hass, entry, client):
+                raise
+            await coordinator.async_config_entry_first_refresh()
     except ConfigEntryNotReady:
         await client.async_stop()
         raise
+
+    rediscovery = DeviceRediscovery(hass, entry, client)
+    client.set_failure_callbacks(rediscovery.async_on_failure, rediscovery.async_on_connected)
+    entry.runtime_data.rediscovery = rediscovery
+    entry.async_on_unload(rediscovery.async_stop)
 
     await coordinator.async_start()
 
@@ -121,6 +134,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdlarConfigEntry) -> boo
     await problems.async_start()
     entry.runtime_data.problems = problems
     entry.async_on_unload(problems.async_stop)
+    return True
+
+
+async def _async_follow_new_address(
+    hass: HomeAssistant, entry: AdlarConfigEntry, client: TuyaLocalClient
+) -> bool:
+    """After a connection error, look for the device at a new IP address (rate limited).
+
+    Returns True when it was found at another address (stored in the entry data and used
+    by the client), so the first refresh is worth retrying once.
+    """
+    error = client.last_error
+    if error is None or error.kind is not TuyaErrorKind.CONNECTION:
+        return False
+    found = await async_find_device_ip(hass, client.device_id)
+    if found is None or found[0] == client.host:
+        return False
+    host = found[0]
+    _LOGGER.info(
+        "%s: not reachable at %s but found at %s on the local network; using the new address",
+        entry.title,
+        client.host,
+        host,
+    )
+    async_store_host(hass, entry, host)
+    await client.async_set_host(host)
     return True
 
 

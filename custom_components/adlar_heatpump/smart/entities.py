@@ -39,6 +39,7 @@ from .const import (
     GROUP_DEFROST,
     GROUP_ENERGY,
     GROUP_FORECAST,
+    GROUP_HOT_WATER_COP,
     GROUP_INDOOR,
     GROUP_INSIGHTS,
     GROUP_PRICE,
@@ -310,6 +311,21 @@ SENSORS: tuple[SmartSensorDef, ...] = (
         device_class=SensorDeviceClass.DURATION,
         state_class=MEAS,
         precision=1,
+    ),
+    # hot water COP estimate per heating cycle (Fjord)
+    SmartSensorDef(
+        key="hot_water_cop_last_cycle", group=GROUP_HOT_WATER_COP, state_class=MEAS, precision=2
+    ),
+    SmartSensorDef(
+        key="hot_water_cop_7d", group=GROUP_HOT_WATER_COP, state_class=MEAS, precision=2
+    ),
+    SmartSensorDef(
+        key="hot_water_heat_delivered",
+        group=GROUP_HOT_WATER_COP,
+        unit=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        precision=2,
     ),
 )
 

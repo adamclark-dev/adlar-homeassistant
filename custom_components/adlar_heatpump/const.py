@@ -45,11 +45,16 @@ RECEIVE_TIMEOUT: Final = 2.0  # socket timeout for a single receive() poll
 PROBE_TIMEOUT: Final = 20.0  # overall timeout for one config-flow probe
 LAN_DISCOVERY_TIMEOUT: Final = 25.0  # tinytuya broadcast scan (SCANTIME 18 s) plus margin
 KEY_ERROR_ISSUE_THRESHOLD: Final = 3  # consecutive decrypt/version failures -> repair issue
+# Following the device to a new IP address (UDP broadcast scan, see discovery.py)
+REDISCOVERY_FAILURE_THRESHOLD: Final = 3  # consecutive connection failures before a scan
+REDISCOVERY_MIN_INTERVAL: Final = timedelta(minutes=10)  # per device
+UNREACHABLE_ISSUE_AFTER: Final = timedelta(minutes=30)
 
 ISSUE_INVALID_KEY: Final = "invalid_key_or_version"
 ISSUE_ELECTRIC_ONLY: Final = "electric_only_heating"
 ISSUE_COMPRESSOR_PROTECTION: Final = "compressor_protection"
 ISSUE_DEVICE_FAULT: Final = "device_fault"
+ISSUE_DEVICE_UNREACHABLE: Final = "device_unreachable"
 
 # Bus event of the integration (type = Homey trigger id, e.g. "fault_detected")
 EVENT_ADLAR: Final = "adlar_heatpump_event"

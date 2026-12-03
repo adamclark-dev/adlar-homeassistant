@@ -4,8 +4,8 @@ The cloud is used once, during setup or reconfigure, to read the device ID and l
 of the user's devices; runtime communication stays local. Access tokens live only on the
 config flow instance and are never stored in a config entry or logged (nor are local keys).
 
-All functions here are blocking (``requests`` / UDP sockets): call them through
-``hass.async_add_executor_job``.
+All functions here are blocking (``requests``): call them through
+``hass.async_add_executor_job``. The local network scan lives in :mod:`.discovery`.
 """
 
 from __future__ import annotations
@@ -14,10 +14,9 @@ from dataclasses import dataclass
 import logging
 from typing import Any
 
-import tinytuya
 from tuya_sharing import LoginControl, Manager, SharingTokenListener
 
-from .const import MODEL_AURORA, MODEL_FJORD, MODEL_FJORD_PRO, PROTOCOL_AUTO, PROTOCOL_VERSIONS
+from .const import MODEL_AURORA, MODEL_FJORD, MODEL_FJORD_PRO
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -64,14 +63,6 @@ class CloudDevice:
     product_id: str
     category: str
     online: bool
-
-
-@dataclass(frozen=True, slots=True)
-class LanDevice:
-    """Result of the local network broadcast scan."""
-
-    host: str | None
-    protocol: str
 
 
 class _NoopTokenListener(SharingTokenListener):  # type: ignore[misc]
@@ -163,24 +154,6 @@ def list_devices(login_info: dict[str, Any], user_code: str) -> list[CloudDevice
         )
     _LOGGER.debug("Cloud account lists devices %s", [device.id for device in devices])
     return devices
-
-
-def protocol_from_version(version: Any) -> str:
-    """Map the version from a LAN broadcast (3.3, "3.4", ...) to a protocol option."""
-    try:
-        text = f"{float(version):.1f}"
-    except TypeError, ValueError:
-        return PROTOCOL_AUTO
-    return text if text in PROTOCOL_VERSIONS else PROTOCOL_AUTO
-
-
-def find_on_lan(device_id: str) -> LanDevice:
-    """Listen for the device's UDP broadcast (tinytuya scan, ~18 s when not found)."""
-    found = tinytuya.find_device(dev_id=device_id)
-    host = found.get("ip") if isinstance(found, dict) else None
-    if not host:
-        return LanDevice(None, PROTOCOL_AUTO)
-    return LanDevice(str(host), protocol_from_version(found.get("version")))
 
 
 def guess_model(device: CloudDevice) -> str | None:

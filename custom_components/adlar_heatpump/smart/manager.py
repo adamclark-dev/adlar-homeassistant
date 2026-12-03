@@ -22,6 +22,9 @@ Feature gating (``groups``):
 * Aurora (``"adaptive"`` in features): everything; each sub-feature is gated by its option.
 * All profiles with a price entity: the cheap-hours binary sensor
   (:mod:`..core.adaptive.cheap_hours`).
+* DHW profiles with a tank temperature, compressor state and compressor / heater interval
+  energy (Fjord): the hot water COP estimate per heating cycle
+  (:mod:`..core.energy.hot_water_cop`), stored in the state Store.
 """
 
 from __future__ import annotations
@@ -74,6 +77,7 @@ from ..core.cop.rolling_cop import COPDataPoint, RollingCOPCalculator
 from ..core.cop.scop import SCOPCalculator
 from ..core.energy.defrost_counter import Defrost24hCounter
 from ..core.energy.energy_tracker import EnergyTracker
+from ..core.energy.hot_water_cop import CycleOutcome, HotWaterCopTracker
 from ..core.energy.measured_power import InternalPowerReading
 from ..core.forecast.weather_advice import WeatherAdvisor, WeatherForecast, is_location_user_set
 from ..core.report.performance_report import generate_report
@@ -101,6 +105,7 @@ from .const import (
     GROUP_DEFROST,
     GROUP_ENERGY,
     GROUP_FORECAST,
+    GROUP_HOT_WATER_COP,
     GROUP_INDOOR,
     GROUP_INSIGHTS,
     GROUP_PRICE,
@@ -165,6 +170,13 @@ CAPABILITY_TO_KEY: dict[str, str] = {
     "adlar_price_forecast_24h": "price_forecast_24h",
     "adlar_price_savings_potential": "price_savings_potential",
 }
+
+# hot water COP estimate: DPS keys of the compressor state and the interval-energy accumulators
+HW_COMPRESSOR_STATE_KEY = "compressor_state"
+HW_COMPRESSOR_ENERGY = "compressor_energy"
+HW_HEATER_ENERGY = "heater_energy"
+# compressor states that belong to a heating cycle (a defrost interrupts, it does not end it)
+HW_COMPRESSOR_HEATING = frozenset({"active", "df"})
 
 # COP method -> SCOP method (device.ts addCOPMeasurementToSCOP)
 _SCOP_METHOD = {"power_estimation": "power_module", "insufficient_data": "temperature_difference"}
@@ -283,6 +295,12 @@ class SmartManager:
         self.tracker.power_threshold_monitor.set_thresholds(
             parse_power_thresholds(self.settings.get("power_thresholds"))
         )
+        self.hot_water_cop: HotWaterCopTracker | None = None
+        if GROUP_HOT_WATER_COP in self.groups:
+            self.hot_water_cop = HotWaterCopTracker(
+                float(self.settings.get("tank_volume_l") or 200),
+                profile.interval_energy[0].interval_minutes,
+            )
         self.rolling = RollingCOPCalculator(
             {
                 "timeWindow": 24 * 60,
@@ -318,6 +336,8 @@ class SmartManager:
     def _resolve_groups(self) -> set[str]:
         s = self.settings
         groups = {GROUP_ENERGY, GROUP_COST}
+        if self._hot_water_cop_supported():
+            groups.add(GROUP_HOT_WATER_COP)
         if not self.full:
             return groups
         groups |= {GROUP_ADAPTIVE, GROUP_REPORT, GROUP_INDOOR}
@@ -334,6 +354,25 @@ class SmartManager:
         if s.get("enable_weather_forecast") is True:
             groups.add(GROUP_FORECAST)
         return groups
+
+    def _hot_water_cop_supported(self) -> bool:
+        """Tank temperature, compressor state and compressor + heater interval energy."""
+        profile = self.profile
+        has = self.coordinator.has_dp
+        energy = {e.key: e.dp for e in profile.interval_energy}
+        tank = profile.find(profile.tank_temperature_key or "")
+        state = profile.find(HW_COMPRESSOR_STATE_KEY)
+        return (
+            "dhw" in profile.features
+            and tank is not None
+            and has(tank.dp)
+            and state is not None
+            and has(state.dp)
+            and all(
+                key in energy and has(energy[key])
+                for key in (HW_COMPRESSOR_ENERGY, HW_HEATER_ENERGY)
+            )
+        )
 
     @property
     def adaptive_enabled(self) -> bool:
@@ -414,6 +453,8 @@ class SmartManager:
             data["building"] = self.sampler.get_store_values()
         if self.advisor.forecast is not None:
             data["forecast"] = self.advisor.forecast.to_dict()
+        if self.hot_water_cop is not None:
+            data["hot_water_cop"] = self.hot_water_cop.to_dict()
         return data
 
     def _history_to_save(self) -> dict[str, Any]:
@@ -468,6 +509,8 @@ class SmartManager:
                 self.advisor.set_forecast(WeatherForecast.from_dict(forecast))
             except KeyError, TypeError, ValueError:
                 _LOGGER.debug("Stored forecast discarded")
+        if self.hot_water_cop is not None:
+            self.hot_water_cop.load_dict(data.get("hot_water_cop"), now_ms)
 
     def _apply_setting_changes(self, previous: Mapping[str, Any] | None) -> None:
         """Port of the ``onSettings`` side effects for options changed since the last run."""
@@ -861,6 +904,10 @@ class SmartManager:
         self._fire_core_events(
             self.tracker.set_connection_state(connected, now_ms, self._internal_power(now_ms))
         )
+        if not connected and self.hot_water_cop is not None:
+            # a cycle spanning a connection gap has unreliable temperatures and energy
+            self._hot_water_outcomes(self.hot_water_cop.interrupt(now_ms), now_ms)
+            self._notify()
         if (
             connected
             and previous is False
@@ -878,6 +925,8 @@ class SmartManager:
         received = update.received
         if update.counted_energy and self.interval_cost:
             self._account_interval_cost(sum(update.counted_energy.values()), now_ms)
+        if self.hot_water_cop is not None:
+            self._update_hot_water_cop(now_ms, update.counted_energy)
         if self.full:
             if 33 in received:
                 self._handle_defrost(bool(parse_bool(received[33])), now_ms)
@@ -892,6 +941,51 @@ class SmartManager:
         self._publish_energy()
         if self._started:
             self._notify()
+
+    @callback
+    def _update_hot_water_cop(
+        self, now_ms: float, counted: Mapping[str, float] | None = None
+    ) -> None:
+        """Feed the hot water COP tracker (``counted`` None: timer tick)."""
+        tracker = self.hot_water_cop
+        if tracker is None:
+            return
+        total = self.coordinator.interval_energy_total
+        compressor_kwh = total(HW_COMPRESSOR_ENERGY)
+        heater_kwh = total(HW_HEATER_ENERGY)
+        if counted is None:
+            outcomes = tracker.tick(now_ms, compressor_kwh, heater_kwh)
+        else:
+            state = self.coordinator.get_value(HW_COMPRESSOR_STATE_KEY)
+            compressor_on = None if state in (None, "unknown") else state in HW_COMPRESSOR_HEATING
+            outcomes = tracker.update(
+                now_ms,
+                compressor_on=compressor_on,
+                tank_temp=_num(self.coordinator.get_value(self.profile.tank_temperature_key or "")),
+                compressor_kwh=compressor_kwh,
+                heater_kwh=heater_kwh,
+                compressor_counted=HW_COMPRESSOR_ENERGY in counted,
+                heater_counted=HW_HEATER_ENERGY in counted,
+            )
+        self._hot_water_outcomes(outcomes, now_ms)
+
+    @callback
+    def _hot_water_outcomes(self, outcomes: list[CycleOutcome], now_ms: float) -> None:
+        for outcome in outcomes:
+            if outcome.cycle is not None:
+                cycle = outcome.cycle
+                _LOGGER.debug(
+                    "Hot water cycle: COP %.2f (%.2f kWh heat, %.3f kWh electricity, +%.0f K)",
+                    cycle.cop,
+                    cycle.heat_kwh,
+                    cycle.electricity_kwh,
+                    cycle.temperature_rise,
+                )
+            else:
+                _LOGGER.debug("Hot water cycle not counted: %s", outcome.reason)
+        if outcomes:
+            self._publish_hot_water_cop(now_ms)
+            self._schedule_save()
 
     @callback
     def _account_interval_cost(self, delta_kwh: float, now_ms: float) -> None:
@@ -955,6 +1049,9 @@ class SmartManager:
         now_ms = _now_ms()
         self._fire_core_events(self.tracker.tick(now_ms, self._internal_power(now_ms)))
         self._publish_energy()
+        if self.hot_water_cop is not None:
+            self._update_hot_water_cop(now_ms)
+            self._publish_hot_water_cop(now_ms)  # the 7-day window moves on
         self._notify()
         self._schedule_save()
 
@@ -1633,6 +1730,7 @@ class SmartManager:
                 self.values["cop_method"] = "disabled"
         else:
             self._publish_prices(now_ms)
+        self._publish_hot_water_cop(now_ms)
         self._publish_cheap_hours(dt_util.utcnow())
         self._notify()
 
@@ -1648,6 +1746,36 @@ class SmartManager:
         self.values["external_energy_daily"] = round(self.tracker.external_daily_consumption_kwh, 3)
         self.values["energy_cost_hourly"] = caps.get("adlar_energy_cost_hourly")
         self.values["energy_cost_daily"] = caps.get("adlar_energy_cost_daily")
+
+    def _publish_hot_water_cop(self, now_ms: float) -> None:
+        tracker = self.hot_water_cop
+        if tracker is None:
+            return
+        last = tracker.last_cycle
+        self.values["hot_water_cop_last_cycle"] = round(last.cop, 2) if last else None
+        self.attrs["hot_water_cop_last_cycle"] = (
+            {
+                "heat_kwh": round(last.heat_kwh, 3),
+                "electricity_kwh": round(last.electricity_kwh, 3),
+                "temperature_rise": round(last.temperature_rise, 1),
+                "duration_min": round(last.duration_min),
+                "started_at": datetime.fromtimestamp(last.start_ms / 1000, tz=UTC).isoformat(),
+                "ended_at": datetime.fromtimestamp(last.end_ms / 1000, tz=UTC).isoformat(),
+                "tank_volume_l": tracker.tank_volume_l,
+            }
+            if last
+            else {"tank_volume_l": tracker.tank_volume_l}
+        )
+        week = tracker.summary(now_ms)
+        self.values["hot_water_cop_7d"] = round(week.cop, 2) if week else None
+        last_outcome = tracker.last_outcome
+        self.attrs["hot_water_cop_7d"] = {
+            "cycles": week.cycles if week else 0,
+            "heat_kwh": round(week.heat_kwh, 3) if week else 0.0,
+            "electricity_kwh": round(week.electricity_kwh, 3) if week else 0.0,
+            "last_rejected_reason": last_outcome.reason if last_outcome else None,
+        }
+        self.values["hot_water_heat_delivered"] = round(tracker.heat_delivered_kwh, 3)
 
     def _publish_defrost(self, now_ms: float) -> None:
         stats = self.defrost.get_stats(now_ms)
@@ -1803,4 +1931,15 @@ class SmartManager:
             if self.advisor.forecast
             else None,
             "performance_score": self.values.get("performance_score"),
+            "hot_water_cop": {
+                "state": self.hot_water_cop.state,
+                "tank_volume_l": self.hot_water_cop.tank_volume_l,
+                "accepted_cycles_30d": len(self.hot_water_cop.cycles),
+                "rejected": dict(self.hot_water_cop.rejected),
+                "last_rejected_reason": self.hot_water_cop.last_outcome.reason
+                if self.hot_water_cop.last_outcome
+                else None,
+            }
+            if self.hot_water_cop is not None
+            else None,
         }

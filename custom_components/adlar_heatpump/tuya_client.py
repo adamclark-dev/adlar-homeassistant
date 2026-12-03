@@ -11,7 +11,9 @@ only, the tuyapi bug workarounds are dropped):
 * reconnect with exponential backoff (5 s doubling, max 300 s); the first retry after a
   drop is immediate and does not mark the device unavailable;
 * every tinytuya call runs in the executor while holding one asyncio lock, so there are
-  never two concurrent calls on the (non thread-safe) tinytuya device object.
+  never two concurrent calls on the (non thread-safe) tinytuya device object;
+* failure hooks (``set_failure_callbacks``) let :mod:`.discovery` follow the device to a new
+  IP address (``async_set_host``) after repeated connection errors.
 
 tinytuya is synchronous; it is only ever called through ``hass.async_add_executor_job``.
 """
@@ -219,6 +221,8 @@ async def async_probe(
 
 type DpsCallback = Callable[[dict[int, Any], bool], None]
 type ConnectionCallback = Callable[[bool, TuyaClientError | None], None]
+type FailureCallback = Callable[[TuyaClientError], None]
+type ConnectedCallback = Callable[[], None]
 
 
 class TuyaLocalClient:
@@ -247,6 +251,8 @@ class TuyaLocalClient:
         self._lock = asyncio.Lock()
         self._on_dps: DpsCallback | None = None
         self._on_connection: ConnectionCallback | None = None
+        self._on_failure: FailureCallback | None = None
+        self._on_connected: ConnectedCallback | None = None
         self._running = False
         self._connected = False
         self._receive_task: asyncio.Task[None] | None = None
@@ -254,6 +260,8 @@ class TuyaLocalClient:
         self._unsub_reconnect: CALLBACK_TYPE | None = None
         self.failures = 0
         self.key_failures = 0
+        self.connection_failures = 0
+        """Consecutive failures with a connection error (reset by any other outcome)."""
         self.reconnects = 0
         self.last_error: TuyaClientError | None = None
         self.last_data: datetime | None = None
@@ -272,6 +280,30 @@ class TuyaLocalClient:
         """Register the (event loop) callbacks for DPS data and connection changes."""
         self._on_dps = on_dps
         self._on_connection = on_connection
+
+    @callback
+    def set_failure_callbacks(
+        self, on_failure: FailureCallback, on_connected: ConnectedCallback
+    ) -> None:
+        """Register (event loop) hooks: every failed attempt while running, and reconnects."""
+        self._on_failure = on_failure
+        self._on_connected = on_connected
+
+    async def async_set_host(self, host: str, *, reconnect: bool = False) -> None:
+        """Use a new device address from the next connection attempt on.
+
+        While disconnected the device object is dropped (it is bound to the old address)
+        and, with ``reconnect``, a reconnect is attempted at once.
+        """
+        self.host = host
+        if self._connected:
+            return
+        async with self._lock:
+            if self._device is not None:
+                device, self._device = self._device, None
+                await self.hass.async_add_executor_job(device.close)
+        if reconnect and self._running and not self._connected:
+            self._schedule_reconnect(0)
 
     async def async_fetch_status(self) -> dict[int, Any]:
         """Run a full status() query (opens the socket if needed) and return the DPS."""
@@ -395,17 +427,24 @@ class TuyaLocalClient:
         was_connected = self._connected
         self._connected = True
         self.failures = 0
+        self.connection_failures = 0
         self.last_error = None
         if not was_connected:
             self.connected_since = dt_util.utcnow()
             if self._on_connection is not None:
                 self._on_connection(True, None)
+            if self._on_connected is not None:
+                self._on_connected()
 
     @callback
     def _record_error(self, err: TuyaClientError) -> None:
         self.last_error = err
         if err.kind is TuyaErrorKind.KEY_OR_VERSION:
             self.key_failures += 1
+        if err.kind is TuyaErrorKind.CONNECTION:
+            self.connection_failures += 1
+        else:
+            self.connection_failures = 0
 
     @callback
     def _deliver(self, dps: dict[int, Any], full: bool) -> None:
@@ -482,6 +521,8 @@ class TuyaLocalClient:
                 delay,
             )
         self._schedule_reconnect(delay)
+        if self._on_failure is not None:
+            self._on_failure(err)
 
     @callback
     def _schedule_reconnect(self, delay: float) -> None:

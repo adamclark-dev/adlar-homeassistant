@@ -17,6 +17,7 @@ from custom_components.adlar_heatpump.const import (
     DOMAIN,
     ISSUE_COMPRESSOR_PROTECTION,
     ISSUE_DEVICE_FAULT,
+    ISSUE_DEVICE_UNREACHABLE,
     ISSUE_ELECTRIC_ONLY,
     ISSUE_INVALID_KEY,
 )
@@ -67,7 +68,12 @@ def test_language_keys_and_placeholders(language: str) -> None:
 def test_issue_and_exception_keys_exist() -> None:
     """Repair issue and exception translation keys used in the code exist."""
     issues = STRINGS["issues"]
-    for key in (ISSUE_INVALID_KEY, ISSUE_ELECTRIC_ONLY, ISSUE_DEVICE_FAULT):
+    for key in (
+        ISSUE_INVALID_KEY,
+        ISSUE_ELECTRIC_ONLY,
+        ISSUE_DEVICE_FAULT,
+        ISSUE_DEVICE_UNREACHABLE,
+    ):
         assert key in issues
     for state in COMPRESSOR_PROTECTION_STATES:
         assert f"{ISSUE_COMPRESSOR_PROTECTION}_{state}" in issues

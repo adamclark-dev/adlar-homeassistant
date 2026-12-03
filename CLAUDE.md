@@ -28,6 +28,7 @@ port of the former Homey TypeScript app; the smart-feature logic is a faithful p
 ```
 custom_components/adlar_heatpump/
   __init__.py config_flow.py coordinator.py tuya_client.py entity.py <platform>.py
+  discovery.py  LAN broadcast scan (config flow + runtime IP rediscovery, device_unreachable issue)
   diagnostics.py services.yaml strings.json translations/{en,nl,de,fr}.json icons.json brand/
   profiles/  data-only DPS definitions per model (base.py, aurora.py, fjord.py)
   core/      pure logic: cop/ energy/ adaptive/ building/ forecast/ report/ calculators/ util/

@@ -128,6 +128,8 @@ GROUP_FORECAST: Final = "forecast"
 GROUP_DEFROST: Final = "defrost"
 GROUP_REPORT: Final = "report"
 GROUP_INDOOR: Final = "indoor"
+# hot water COP estimate per heating cycle (DHW profiles with interval energy, e.g. Fjord)
+GROUP_HOT_WATER_COP: Final = "hot_water_cop"
 
 OptionKind = Literal["bool", "number", "select", "entity", "text"]
 
