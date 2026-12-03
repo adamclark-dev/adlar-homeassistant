@@ -438,6 +438,19 @@ async def test_fjord_fault(hass: HomeAssistant, fjord_fake: FakeTuya, fjord_entr
     assert hass.states.get(entity_id(hass, "binary_sensor", "fault_active")).state == STATE_ON
 
 
+async def test_fjord_heater_heating(hass: HomeAssistant, fjord_fake: FakeTuya, fjord_entry) -> None:
+    """The heater's "ma" state counts as running, like "active"."""
+    await setup_entry(hass, fjord_entry)
+    heater_state = entity_id(hass, "sensor", "heater_state")
+    running = entity_id(hass, "binary_sensor", "heater_running")
+    assert hass.states.get(running).state == STATE_OFF
+    fjord_fake.push({115: "ma"})
+    await wait_for(lambda: hass.states.get(heater_state).state == "ma")
+    assert hass.states.get(running).state == STATE_ON
+    fjord_fake.push({115: "enabled"})
+    await wait_for(lambda: hass.states.get(running).state == STATE_OFF)
+
+
 async def test_unique_ids_use_domain(
     hass: HomeAssistant, aurora_fake: FakeTuya, aurora_entry
 ) -> None:

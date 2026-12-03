@@ -804,7 +804,7 @@
           "timer": "Délai de démarrage",
           "active": "En marche",
           "tc": "TC",
-          "ma": "MA",
+          "ma": "En chauffe",
           "ta": "TA",
           "unknown": "Inconnu"
         }

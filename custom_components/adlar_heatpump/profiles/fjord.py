@@ -167,7 +167,8 @@ FJORD_DPS: tuple[DpsDef, ...] = (
         kind="enum",
         platform="binary_sensor",
         device_class=BinarySensorDeviceClass.RUNNING,
-        on_values=("active",),
+        # "ma" is reported while the electric heater is heating (observed on a real unit).
+        on_values=("active", "ma"),
     ),
     DpsDef(
         dp=155,

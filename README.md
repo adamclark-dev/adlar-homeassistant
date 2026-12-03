@@ -168,6 +168,8 @@ Fjord Pro / Fjord I/II:
   fault, electric heater and compressor energy (per 15 min and accumulated totals for the Energy
   dashboard).
 - **Binary sensors** — PV input, compressor running, electric heater running, fault.
+- **Electric heater state** — Disabled, Enabled, Start delay, Running, Heating (the unit's `MA`
+  code). `TC` and `TA` are still shown as raw codes because their meaning is not known yet.
 - **Switches** — heat pump enabled, electric heater enabled, vacation, disinfection.
 - **Numbers** — differentials, electric heater setpoint, PV setpoints, vacation days.
 

@@ -804,7 +804,7 @@
           "timer": "Startverzögerung",
           "active": "Läuft",
           "tc": "TC",
-          "ma": "MA",
+          "ma": "Heizt",
           "ta": "TA",
           "unknown": "Unbekannt"
         }

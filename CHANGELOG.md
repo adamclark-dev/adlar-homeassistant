@@ -4,6 +4,13 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-03
+
+### Changed
+
+- Fjord: the electric heater state now shows "Heating" instead of "MA", and the electric heater
+  running sensor turns on while the heater is heating.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
