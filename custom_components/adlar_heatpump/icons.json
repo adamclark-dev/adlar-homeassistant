@@ -29,7 +29,22 @@
         }
       },
       "heater_running": {
-        "default": "mdi:heating-coil"
+        "default": "mdi:heating-coil",
+        "state": {
+          "on": "mdi:fire"
+        }
+      },
+      "fault_active": {
+        "default": "mdi:alert-circle",
+        "state": {
+          "off": "mdi:check-circle-outline"
+        }
+      },
+      "cheap_hours": {
+        "default": "mdi:clock-outline",
+        "state": {
+          "on": "mdi:cash-clock"
+        }
       }
     },
     "climate": {
@@ -104,8 +119,7 @@
       "fault": {
         "default": "mdi:alert-circle-outline",
         "state": {
-          "no_fault": "mdi:check-circle-outline",
-          "err_none": "mdi:check-circle-outline"
+          "no_fault": "mdi:check-circle-outline"
         }
       },
       "eev_steps": {
@@ -124,13 +138,34 @@
         "default": "mdi:waves-arrow-right"
       },
       "compressor_state": {
-        "default": "mdi:heat-pump"
+        "default": "mdi:heat-pump",
+        "state": {
+          "disabled": "mdi:heat-pump-outline",
+          "timer": "mdi:timer-sand",
+          "df": "mdi:snowflake-melt",
+          "lp": "mdi:alert",
+          "hp": "mdi:alert",
+          "temp": "mdi:alert",
+          "lat": "mdi:pause-circle-outline"
+        }
       },
       "heater_state": {
-        "default": "mdi:heating-coil"
+        "default": "mdi:heating-coil",
+        "state": {
+          "active": "mdi:fire",
+          "ma": "mdi:fire",
+          "tc": "mdi:fire",
+          "ta": "mdi:fire",
+          "disabled": "mdi:fire-off",
+          "timer": "mdi:timer-sand"
+        }
       },
       "disinfection_state": {
-        "default": "mdi:bacteria-outline"
+        "default": "mdi:bacteria-outline",
+        "state": {
+          "active": "mdi:bacteria",
+          "enabled": "mdi:calendar-clock"
+        }
       },
       "aux_state": {
         "default": "mdi:cog-outline"
@@ -257,6 +292,33 @@
       },
       "energy_cost_daily": {
         "default": "mdi:cash-multiple"
+      },
+      "last_fault": {
+        "default": "mdi:alert-circle-outline",
+        "state": {
+          "err_none": "mdi:check-circle-outline"
+        }
+      },
+      "last_disinfection": {
+        "default": "mdi:calendar-check"
+      },
+      "heater_power": {
+        "default": "mdi:heating-coil"
+      },
+      "compressor_power": {
+        "default": "mdi:heat-pump"
+      },
+      "total_power": {
+        "default": "mdi:lightning-bolt"
+      },
+      "hot_water_available": {
+        "default": "mdi:water-thermometer"
+      },
+      "showers_available": {
+        "default": "mdi:shower-head"
+      },
+      "hot_water_energy_stored": {
+        "default": "mdi:water-boiler"
       }
     },
     "switch": {
@@ -270,10 +332,16 @@
         "default": "mdi:heating-coil"
       },
       "vacation": {
-        "default": "mdi:beach"
+        "default": "mdi:beach",
+        "state": {
+          "off": "mdi:home-outline"
+        }
       },
       "disinfection": {
-        "default": "mdi:bacteria-outline"
+        "default": "mdi:bacteria-outline",
+        "state": {
+          "on": "mdi:bacteria"
+        }
       },
       "adaptive_control": {
         "default": "mdi:robot-outline"
@@ -299,6 +367,9 @@
       },
       "reset_external_energy_daily": {
         "default": "mdi:counter"
+      },
+      "start_disinfection": {
+        "default": "mdi:bacteria-outline"
       }
     }
   },

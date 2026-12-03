@@ -22,6 +22,8 @@ Deviations from the TypeScript: time is injected; the cost accumulator is any ob
 passed explicitly instead of ``Date.now()``); the
 optimizer state is not persisted from here (the owner of the optimizer persists it); the
 legacy capability→store migration of ``meter_power.electric_total`` is not ported.
+``cost_from_power=False`` leaves the cost to the owner (e.g. per counted device energy interval,
+reported with ``record_cost``); the daily reset still resets the cost accumulator.
 """
 
 from __future__ import annotations
@@ -109,10 +111,12 @@ class EnergyTracker:
         cost_accumulator: CostAccumulator | None = None,
         daily_consumption_threshold_kwh: float | None = None,
         enable_power_measurements: bool = True,
+        cost_from_power: bool = True,
     ) -> None:
         """Create a tracker; restore state with ``load_dict`` before ``initialize``."""
         self.time_zone = time_zone
         self.cost_accumulator = cost_accumulator
+        self.cost_from_power = cost_from_power
         self.daily_consumption_threshold_kwh = daily_consumption_threshold_kwh
         self.enable_power_measurements = enable_power_measurements
         self.power_threshold_monitor = PowerThresholdMonitor()
@@ -204,6 +208,12 @@ class EnergyTracker:
         if previous_day and previous_day != self._day(now_ms):
             self.reset_daily(now_ms)
         store["energy_tracking_day"] = self._day(now_ms)
+        # a threshold already crossed today (before a restart) must not fire again
+        threshold = self.daily_consumption_threshold_kwh
+        if not js_truthy(threshold):
+            threshold = DEFAULT_DAILY_THRESHOLD_KWH
+        if threshold is not None and self.daily_consumption_kwh >= threshold:
+            self._daily_threshold_triggered = True
         store["last_energy_update"] = now_ms
         store["last_external_energy_update"] = now_ms
 
@@ -342,7 +352,11 @@ class EnergyTracker:
             events.extend(self._check_daily_threshold(daily))
 
             acc = self.cost_accumulator
-            if acc is not None and js_truthy(acc.get_current_price(now_ms)):
+            if (
+                acc is not None
+                and self.cost_from_power
+                and js_truthy(acc.get_current_price(now_ms))
+            ):
                 acc.accumulate_cost(increment, now_ms=now_ms)
                 daily_cost = _round_to(acc.get_accumulated_daily_cost(), 10000)
                 caps["adlar_energy_cost_daily"] = daily_cost
@@ -359,6 +373,15 @@ class EnergyTracker:
         store["last_energy_update"] = now_ms
         store["last_external_energy_update"] = now_ms
         return events
+
+    def record_cost(self, daily_cost: float, hourly_cost: float) -> None:
+        """Publish costs computed by the owner (``cost_from_power=False``)."""
+        daily = _round_to(daily_cost, 10000)
+        hourly = _round_to(hourly_cost, 10000)
+        self.capabilities["adlar_energy_cost_daily"] = daily
+        self._store["daily_cost_cache"] = daily
+        self.capabilities["adlar_energy_cost_hourly"] = hourly
+        self._store["hourly_cost_cache"] = hourly
 
     def _update_external_energy(self, increment: float) -> None:
         if increment <= 0:

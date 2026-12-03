@@ -362,4 +362,15 @@ async def test_diagnostics_include_smart(hass: HomeAssistant, aurora_fake: FakeT
     await setup_entry(hass, entry)
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert "cop" in diag["smart"]["groups"]
-    assert "51.5" not in str(diag)
+    assert diag["entry"]["options"]["weather_forecast"]["forecast_location_lat"] == "**REDACTED**"
+    # no bare 51.5 value anywhere (timestamps can contain the digits "51.5", so compare values)
+    assert "51.5" not in {str(leaf) for leaf in _leaf_values(diag)}
+
+
+def _leaf_values(data: Any) -> list[Any]:
+    """All leaf values of nested dicts/lists."""
+    if isinstance(data, dict):
+        return [leaf for value in data.values() for leaf in _leaf_values(value)]
+    if isinstance(data, (list, tuple)):
+        return [leaf for value in data for leaf in _leaf_values(value)]
+    return [data]

@@ -1,4 +1,4 @@
-# Example dashboard for the Adlar Heat Pump (Tuya local) integration.
+# Example dashboard for the Adlar Heat Pump integration.
 # Uses only core Home Assistant cards.
 #
 # Usage: Settings -> Dashboards -> Add dashboard -> open it -> (pencil) -> (three dots)

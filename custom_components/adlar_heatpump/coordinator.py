@@ -13,13 +13,15 @@ Extension API for the smart-features layer (``smart/``):
 * ``async_write_values({key: value})`` / ``async_write_raw({dp: raw})`` - validated writes.
 * ``connected``, ``last_data_received`` - connection state.
 * ``interval_energy_total(key)`` - accumulated Fjord Pro interval energy (kWh).
+* ``interval_power(key)`` - average power (W) of the latest counted interval.
+* ``async_fire_event(type, tokens)`` - fire ``adlar_heatpump_event`` for this device.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 import logging
 import math
 from typing import TYPE_CHECKING, Any
@@ -28,6 +30,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -35,6 +38,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_DEVICE_ID,
     DOMAIN,
+    EVENT_ADLAR,
     ISSUE_INVALID_KEY,
     KEY_ERROR_ISSUE_THRESHOLD,
     MANUFACTURER,
@@ -52,6 +56,8 @@ _LOGGER = logging.getLogger(__name__)
 _MISSING = object()
 
 ENERGY_SAVE_DELAY = 30  # seconds
+# Interval power drops to 0 W when no new interval was counted for this long (connected)
+INTERVAL_POWER_STALE = timedelta(minutes=20)
 
 
 @dataclass(slots=True, frozen=True)
@@ -69,6 +75,8 @@ class DpsUpdate:
     optimistic: bool
     """True when the values were written by Home Assistant and not yet confirmed."""
     timestamp: datetime
+    counted_energy: Mapping[str, float] = field(default_factory=dict)
+    """Interval-energy deltas (kWh, by accumulator key) counted from this message."""
 
 
 type DpsListener = Callable[[DpsUpdate], None]
@@ -179,6 +187,9 @@ class AdlarCoordinator(DataUpdateCoordinator[dict[int, Any]]):
         )
         self._firmware: str | None = None
         self._last_energy_counted = False
+        # latest counted interval per accumulator: (kWh, counted at)
+        self._interval_last: dict[str, tuple[float, datetime]] = {}
+        self._power_expiry: CALLBACK_TYPE | None = None
         self.present_dps: frozenset[int] | None = None
         """DPS present in the first status reply (used by only_present_dps profiles)."""
         client.set_callbacks(self._handle_client_dps, self._handle_connection)
@@ -226,6 +237,39 @@ class AdlarCoordinator(DataUpdateCoordinator[dict[int, Any]]):
             return round(sum(acc.total for acc in self._energy.values()), 6)
         acc = self._energy.get(key)
         return acc.total if acc is not None else None
+
+    def interval_power(self, key: str, now: datetime | None = None) -> float | None:
+        """Average power (W) of the latest counted interval of an accumulator.
+
+        ``profile.energy_total_key`` returns the sum over all accumulators. None until a
+        first interval was counted; 0 W when the latest one is older than 20 minutes.
+        """
+        keys = list(self._energy) if key == self.profile.energy_total_key else [key]
+        now = now or dt_util.utcnow()
+        total: float | None = None
+        for acc_key in keys:
+            if (last := self._interval_last.get(acc_key)) is None:
+                continue
+            kwh, counted_at = last
+            minutes = self._energy[acc_key].interval_seconds / 60
+            power = 0.0 if now - counted_at > INTERVAL_POWER_STALE else kwh * 60_000 / minutes
+            total = (total or 0.0) + power
+        return round(total, 1) if total is not None else None
+
+    @callback
+    def async_fire_event(self, event_type: str, tokens: Mapping[str, Any]) -> None:
+        """Fire ``adlar_heatpump_event`` (type = Homey trigger id, tokens flattened)."""
+        device = dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, self.device_id), self.config_entry.entry_id
+        )
+        data: dict[str, Any] = {
+            **{k: v for k, v in tokens.items() if k not in ("type", "device_id", "entry_id")},
+            "device_id": device.id if device else None,
+            "entry_id": self.config_entry.entry_id,
+            "type": event_type,
+        }
+        _LOGGER.debug("Event %s: %s", event_type, data)
+        self.hass.bus.async_fire(EVENT_ADLAR, data)
 
     @callback
     def async_add_dps_listener(self, listener: DpsListener) -> CALLBACK_TYPE:
@@ -290,6 +334,9 @@ class AdlarCoordinator(DataUpdateCoordinator[dict[int, Any]]):
     async def async_stop(self) -> None:
         """Stop the connection and flush persisted state."""
         await self.client.async_stop()
+        if self._power_expiry is not None:
+            self._power_expiry()
+            self._power_expiry = None
         if self._energy:
             await self._energy_store.async_save(self._energy_data())
 
@@ -357,8 +404,9 @@ class AdlarCoordinator(DataUpdateCoordinator[dict[int, Any]]):
         changed = {dp: v for dp, v in dps.items() if old.get(dp, _MISSING) != v}
         new = {**old, **dps}
         self._last_energy_counted = False
+        counted: dict[str, float] = {}
         if not optimistic:
-            self._update_energy(dps, now, full=full)
+            counted = self._update_energy(dps, now, full=full)
             self._update_firmware(new)
         update = DpsUpdate(
             received=dps,
@@ -367,6 +415,7 @@ class AdlarCoordinator(DataUpdateCoordinator[dict[int, Any]]):
             full=full,
             optimistic=optimistic,
             timestamp=now,
+            counted_energy=counted,
         )
         # Listeners read through get_value()/get_raw(); they must see the merged state.
         self.data = new
@@ -378,8 +427,11 @@ class AdlarCoordinator(DataUpdateCoordinator[dict[int, Any]]):
         return new
 
     @callback
-    def _update_energy(self, dps: Mapping[int, Any], now: datetime, *, full: bool) -> None:
-        counted = False
+    def _update_energy(
+        self, dps: Mapping[int, Any], now: datetime, *, full: bool
+    ) -> dict[str, float]:
+        """Accumulate interval DPS; return the deltas (kWh) counted from this message."""
+        counted: dict[str, float] = {}
         for energy in self.profile.interval_energy:
             if energy.dp not in dps:
                 continue
@@ -387,13 +439,31 @@ class AdlarCoordinator(DataUpdateCoordinator[dict[int, Any]]):
             if value is None:
                 continue
             if self._energy[energy.key].update(float(value), now, full=full):
-                counted = True
+                counted[energy.key] = float(value)
+                self._interval_last[energy.key] = (float(value), now)
         if counted:
             self._last_energy_counted = True
             self._energy_store.async_delay_save(self._energy_data, ENERGY_SAVE_DELAY)
+            self._schedule_power_expiry()
         elif self._energy and any(e.dp in dps for e in self.profile.interval_energy):
             # seeding a first value also needs persisting
             self._energy_store.async_delay_save(self._energy_data, ENERGY_SAVE_DELAY)
+        return counted
+
+    @callback
+    def _schedule_power_expiry(self) -> None:
+        """Re-render the interval power entities once the latest interval went stale."""
+        if self._power_expiry is not None:
+            self._power_expiry()
+
+        @callback
+        def _expired(_now: datetime) -> None:
+            self._power_expiry = None
+            self.async_update_listeners()
+
+        self._power_expiry = async_call_later(
+            self.hass, INTERVAL_POWER_STALE.total_seconds() + 1, _expired
+        )
 
     def _energy_data(self) -> dict[str, Any]:
         return {key: acc.to_dict() for key, acc in self._energy.items()}

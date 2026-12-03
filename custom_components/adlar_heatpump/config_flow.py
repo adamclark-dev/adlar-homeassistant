@@ -1,4 +1,4 @@
-"""Config flow for the Adlar Heat Pump (Tuya local) integration."""
+"""Config flow for the Adlar Heat Pump integration."""
 
 from __future__ import annotations
 
@@ -63,7 +63,9 @@ from .const import (
     SECTION_CONNECTION,
 )
 from .profiles import PROFILES, get_profile
+from .smart.const import SECTION_SOURCES, SOURCE_PRICE, source_option
 from .smart.options import smart_option_sections
+from .smart.price_source import rejected_price_entity
 from .tuya_client import CannotConnect, InvalidKey, ProbeResult, async_probe, probe_versions
 
 if TYPE_CHECKING:
@@ -519,8 +521,12 @@ class AdlarOptionsFlow(OptionsFlowWithReload):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show the options form."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(data={**self.config_entry.options, **user_input})
+            if reason := self._rejected_price_entity(user_input):
+                errors["base"] = f"price_entity_{reason}"
+            else:
+                return self.async_create_entry(data={**self.config_entry.options, **user_input})
         profile = get_profile(self.config_entry.data[CONF_MODEL])
         schema = probatio.Schema(
             {
@@ -548,5 +554,19 @@ class AdlarOptionsFlow(OptionsFlowWithReload):
         )
         return self.async_show_form(
             step_id="init",
-            data_schema=self.add_suggested_values_to_schema(schema, self.config_entry.options),
+            data_schema=self.add_suggested_values_to_schema(
+                schema, {**self.config_entry.options, **(user_input or {})}
+            ),
+            errors=errors,
         )
+
+    def _rejected_price_entity(self, user_input: Mapping[str, Any]) -> str | None:
+        """``export`` / ``gas`` when the selected price entity cannot be an import price."""
+        sources = user_input.get(SECTION_SOURCES)
+        if not isinstance(sources, Mapping):
+            return None
+        entity_id = sources.get(source_option(SOURCE_PRICE))
+        if not isinstance(entity_id, str) or not entity_id:
+            return None
+        state = self.hass.states.get(entity_id)
+        return rejected_price_entity(entity_id, state.attributes if state else {})

@@ -13,9 +13,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Literal
 
-from ..const import DOMAIN
+from ..const import DOMAIN, EVENT_ADLAR as _EVENT_ADLAR
 
-EVENT_ADLAR: Final = "adlar_heatpump_event"
+EVENT_ADLAR: Final = _EVENT_ADLAR
 
 STORE_VERSION: Final = 1
 SAVE_DELAY: Final = 60  # seconds (debounced Store writes)
@@ -71,6 +71,7 @@ SECTION_COP_OPTIMIZER: Final = "cop_optimizer"
 SECTION_WIND: Final = "wind"
 SECTION_SOLAR: Final = "solar"
 SECTION_ENERGY: Final = "energy"
+SECTION_HOT_WATER: Final = "hot_water"
 
 SMART_SECTIONS: Final = (
     SECTION_SOURCES,
@@ -84,6 +85,7 @@ SMART_SECTIONS: Final = (
     SECTION_WIND,
     SECTION_SOLAR,
     SECTION_ENERGY,
+    SECTION_HOT_WATER,
 )
 
 # Source entity option keys
@@ -152,6 +154,7 @@ class OptionDef:
 
 _FULL = frozenset({"adaptive"})
 _ENERGY = frozenset({"adaptive", "energy"})
+_DHW = frozenset({"dhw"})
 
 
 def _n(  # noqa: PLR0917 - compact option table
@@ -214,7 +217,8 @@ OPTION_DEFS: Final[tuple[OptionDef, ...]] = (
     _e(SOURCE_WIND, ("sensor", "input_number", "number", "weather"), ("wind_speed",)),
     _e(SOURCE_SOLAR_POWER, device_classes=("power",)),
     _e(SOURCE_SOLAR_RADIATION, device_classes=("irradiance",)),
-    _e(SOURCE_PRICE, ("sensor", "input_number", "number"), (), features=_ENERGY),
+    # "event": Octopus Energy day-rates events (see smart/price_source.py)
+    _e(SOURCE_PRICE, ("sensor", "input_number", "number", "event"), (), features=_ENERGY),
     # ---- COP
     _b("cop_calculation_enabled", SECTION_COP, True),
     _s(
@@ -301,6 +305,8 @@ OPTION_DEFS: Final[tuple[OptionDef, ...]] = (
     _n("adaptive_price_block_hours", SECTION_PRICING, 4, 1, 12, 1, "h"),
     _n("adaptive_price_warning_hours", SECTION_PRICING, 2, 1, 4, 1, "h"),
     _n("adaptive_price_trend_hours", SECTION_PRICING, 6, 3, 24, 1, "h"),
+    _n("cheap_hours_per_day", SECTION_PRICING, 3, 1, 12, 1, "h", features=_ENERGY),
+    _b("cheap_hours_contiguous", SECTION_PRICING, False, features=_ENERGY),
     # ---- COP optimizer
     _b("cop_optimizer_enabled", SECTION_COP_OPTIMIZER, False),
     _n("cop_min_acceptable", SECTION_COP_OPTIMIZER, 2.5, 1.5, 4.0, 0.1),
@@ -326,6 +332,12 @@ OPTION_DEFS: Final[tuple[OptionDef, ...]] = (
         default="",
         features=_ENERGY,
     ),
+    # ---- hot water estimate (profiles with a DHW tank temperature)
+    _n("tank_volume_l", SECTION_HOT_WATER, 200, 50, 500, 10, "L", features=_DHW),
+    _n("cold_water_temp", SECTION_HOT_WATER, 10, 0, 25, 1, "°C", features=_DHW),
+    _n("shower_temp", SECTION_HOT_WATER, 40, 35, 45, 1, "°C", features=_DHW),
+    _n("shower_flow_lpm", SECTION_HOT_WATER, 8, 4, 20, 0.5, "L/min", features=_DHW),
+    _n("shower_minutes", SECTION_HOT_WATER, 8, 2, 30, 1, "min", features=_DHW),
 )
 
 OPTIONS_BY_KEY: Final = {opt.key: opt for opt in OPTION_DEFS}

@@ -14,9 +14,14 @@ core event on the bus as ``adlar_heatpump_event`` with ``type`` = the Homey trig
 
 Feature gating (``groups``):
 
-* Fjord profiles (features ``{"dhw", "energy"}``): energy tracking from an external power
-  source and energy cost only (the interval-energy totals stay in the coordinator).
+* Fjord profiles (features ``{"dhw", "energy"}``): energy tracking and energy cost only (the
+  interval-energy totals stay in the coordinator). The measured power is an external power
+  source or, without one, the device's 15-minute average power (DPS 159 + 160); the cost is
+  accumulated per counted device interval (delta kWh × the price of that interval) instead
+  of from the integrated power, so it is never counted twice.
 * Aurora (``"adaptive"`` in features): everything; each sub-feature is gated by its option.
+* All profiles with a price entity: the cheap-hours binary sensor
+  (:mod:`..core.adaptive.cheap_hours`).
 """
 
 from __future__ import annotations
@@ -50,6 +55,7 @@ from ..core.adaptive.adaptive_cycle import (
     CycleResult,
     resolve_outdoor_temperature,
 )
+from ..core.adaptive.cheap_hours import select_cheap_hours
 from ..core.adaptive.price_optimizer import EnergyPriceOptimizer
 from ..core.building.indoor_staleness import classify_indoor_staleness, same_indoor_reading
 from ..core.building.insights import BuildingInsights, InsightContext
@@ -86,7 +92,6 @@ from .const import (
     DAILY_REPORT_HOUR,
     DEFROST_REFRESH_INTERVAL,
     ENERGY_TICK,
-    EVENT_ADLAR,
     EXTERNAL_TTL_MS,
     FORECAST_INTERVAL,
     GROUP_ADAPTIVE,
@@ -130,8 +135,13 @@ from .const import (
     parse_power_thresholds,
     smart_store_key,
 )
-from .price_source import prices_from_state
-from .sources import SourceBinder, SourceValue
+from .price_source import (
+    hourly_prices_from_state,
+    octopus_base,
+    prices_from_state,
+    rejected_price_entity,
+)
+from .sources import SourceBinder, SourceValue, octopus_rate_states
 from .weather import async_fetch_forecast
 
 if TYPE_CHECKING:
@@ -249,6 +259,12 @@ class SmartManager:
         self._runtime = CompressorRuntime()
         self._pending_cycle: CALLBACK_TYPE | None = None
         self._stop_unsub: CALLBACK_TYPE | None = None
+        # raw hourly prices by UTC hour start, today's ended hours included (cheap hours)
+        self.hour_prices: dict[datetime, float] = {}
+        # cost per counted device energy interval (Fjord DPS 159/160) instead of from power
+        self.interval_cost = not self.full and any(
+            coordinator.has_dp(energy.dp) for energy in profile.interval_energy
+        )
 
         now_ms = _now_ms()
         self.controller: AdaptiveController | None = None
@@ -262,6 +278,7 @@ class SmartManager:
             cost_accumulator=self.price_optimizer,
             daily_consumption_threshold_kwh=self.settings.get("daily_consumption_threshold_kwh"),
             enable_power_measurements=True,
+            cost_from_power=not self.interval_cost,
         )
         self.tracker.power_threshold_monitor.set_thresholds(
             parse_power_thresholds(self.settings.get("power_thresholds"))
@@ -355,14 +372,7 @@ class SmartManager:
     @callback
     def _fire_event(self, event_type: str, tokens: Mapping[str, Any]) -> None:
         """Fire ``adlar_heatpump_event`` (type = Homey trigger id, tokens flattened)."""
-        data: dict[str, Any] = {
-            **{k: v for k, v in tokens.items() if k not in ("type", "device_id", "entry_id")},
-            "device_id": self.device_registry_id,
-            "entry_id": self.entry.entry_id,
-            "type": event_type,
-        }
-        _LOGGER.debug("Event %s: %s", event_type, data)
-        self.hass.bus.async_fire(EVENT_ADLAR, data)
+        self.coordinator.async_fire_event(event_type, tokens)
 
     @callback
     def _fire_core_events(self, events: list[dict[str, Any]]) -> None:
@@ -512,13 +522,17 @@ class SmartManager:
                 self.values["adaptive_simulated_target"] = initial
         else:
             self._load_standalone_price_settings()
+        self._load_octopus_price_settings()
+        for point in self.price_optimizer.get_price_data():
+            hour = datetime.fromtimestamp(point["timestamp"] / 1000, tz=UTC)
+            self.hour_prices.setdefault(hour, point["price"])
 
         self._fire_core_events(self.tracker.initialize(now_ms))
         self._last_connected = self.coordinator.connected
         if self.full:
             self._last_defrost = parse_bool(self.coordinator.get_raw(33))
         self.tracker.set_connection_state(
-            self.coordinator.connected, now_ms, self._internal_power()
+            self.coordinator.connected, now_ms, self._internal_power(now_ms)
         )
 
         self.sources.async_start()
@@ -578,6 +592,17 @@ class SmartManager:
             }
         )
 
+    def _load_octopus_price_settings(self) -> None:
+        """Octopus rates are final prices (GBP/kWh incl. VAT): use them unchanged.
+
+        The price calculation mode and VAT options add Dutch-style VAT and taxes to a market
+        price; for an Octopus Energy price entity they are ignored (market mode, 0 % VAT).
+        """
+        if (entity_id := self.sources.price_entity) is None or octopus_base(entity_id) is None:
+            return
+        self.price_optimizer.set_price_mode("market")
+        self.price_optimizer.set_financial_components({"vatPercentage": 0})
+
     def _track_interval(
         self,
         action: Callable[[datetime], Coroutine[Any, Any, None] | None],
@@ -594,6 +619,10 @@ class SmartManager:
         self._unsubs.append(
             async_track_time_change(self.hass, self._top_of_hour, minute=0, second=10)
         )
+        if self.sources.price_entity:
+            self._unsubs.append(
+                async_track_time_change(self.hass, self._cheap_hours_tick, minute=0, second=0)
+            )
         if not self.full:
             return
         if GROUP_COP in g:
@@ -622,10 +651,21 @@ class SmartManager:
 
     # ------------------------------------------------------------------ inputs
 
-    def _internal_power(self) -> InternalPowerReading | None:
-        """Return the heat pump's own power reading (power module, DPS 104) and its receive time."""
+    def _internal_power(self, now_ms: float) -> InternalPowerReading | None:
+        """Return the heat pump's own power reading and its receive time.
+
+        Aurora: the power module (DPS 104). Fjord: the average power of the latest counted
+        15-minute energy interval (DPS 159 + 160), valid while connected and stamped with
+        the caller's ``now_ms`` (a later stamp would be rejected as from the future).
+        """
         if not self.full:
-            return None
+            if not self.interval_cost or not self.coordinator.connected:
+                return None
+            power = self.coordinator.interval_power(
+                self.profile.energy_total_key or "",
+                datetime.fromtimestamp(now_ms / 1000, tz=UTC),
+            )
+            return None if power is None else InternalPowerReading(power, now_ms)
         value = _num(self.coordinator.get_value("electric_power"))
         received = self.coordinator.last_data_received
         if value is None or received is None:
@@ -695,7 +735,7 @@ class SmartManager:
             self.external[kind] = SourceValue(value, received)
             if fresh:
                 events = self.tracker.receive_external_power(
-                    value, now_ms, self._internal_power(), is_defrosting=self._defrosting()
+                    value, now_ms, self._internal_power(now_ms), is_defrosting=self._defrosting()
                 )
                 self._fire_core_events(events)
                 self._publish_energy()
@@ -713,8 +753,21 @@ class SmartManager:
     def _on_price_state(self, state: State | None) -> None:
         if state is None:
             return
+        if reason := rejected_price_entity(state.entity_id, state.attributes):
+            _LOGGER.warning(
+                "%s is an Octopus Energy %s entity and cannot be used as electricity price",
+                state.entity_id,
+                reason,
+            )
+            return
         now = dt_util.utcnow()
-        prices = prices_from_state(state.state, state.attributes, now, self.tz)
+        rates = [rate.attributes for rate in octopus_rate_states(self.hass, state.entity_id)]
+        # an event's state is its timestamp, never a price
+        value = None if state.domain == "event" else state.state
+        self._merge_hour_prices(
+            hourly_prices_from_state(value, state.attributes, now, self.tz, rates), now
+        )
+        prices = prices_from_state(value, state.attributes, now, self.tz, rates)
         if not prices:
             return
         try:
@@ -727,11 +780,66 @@ class SmartManager:
         """Load hour-offset prices into the price optimizer; returns the hour count."""
         now_ms = _now_ms()
         self.price_optimizer.set_external_prices(dict(prices), now_ms=now_ms)
+        now = datetime.fromtimestamp(now_ms / 1000, tz=UTC)
+        current_hour = now.replace(minute=0, second=0, microsecond=0)
+        hourly: dict[datetime, float] = {}
+        for offset, price in prices.items():
+            try:
+                hourly[current_hour + timedelta(hours=int(offset))] = float(price)
+            except TypeError, ValueError:
+                continue
+        self._merge_hour_prices(hourly, now)
         self._publish_prices(now_ms)
         if self._started:
             self._notify()
             self._schedule_save()
         return len(prices)
+
+    @callback
+    def _merge_hour_prices(self, prices: Mapping[datetime, float], now: datetime) -> None:
+        """Merge hourly prices and drop the hours before local midnight of today."""
+        self.hour_prices.update(prices)
+        local_now = now.astimezone(self.tz)
+        midnight = datetime(local_now.year, local_now.month, local_now.day, tzinfo=self.tz)
+        self.hour_prices = {
+            hour: price for hour, price in self.hour_prices.items() if hour >= midnight
+        }
+        self._publish_cheap_hours(now)
+
+    def _publish_cheap_hours(self, now: datetime) -> None:
+        """State and attributes of the cheap-hours binary sensor."""
+        if not self.sources.price_entity:
+            return
+        count = int(self.settings.get("cheap_hours_per_day") or 3)
+        selected = select_cheap_hours(
+            self.hour_prices,
+            self.tz,
+            count,
+            contiguous=bool(self.settings.get("cheap_hours_contiguous")),
+        )
+        local_now = now.astimezone(self.tz)
+        today = local_now.date()
+        current_hour = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+        today_hours = sorted(selected.get(today, ()))
+        tomorrow_hours = sorted(selected.get(today + timedelta(days=1), ()))
+        upcoming = [hour for hour in (*today_hours, *tomorrow_hours) if hour > now]
+
+        def _iso(hour: datetime) -> str:
+            return hour.astimezone(self.tz).isoformat()
+
+        self.values["cheap_hours"] = current_hour in today_hours
+        self.attrs["cheap_hours"] = {
+            "cheap_hours_today": [_iso(hour) for hour in today_hours],
+            "cheap_hours_tomorrow": [_iso(hour) for hour in tomorrow_hours],
+            "next_cheap_start": _iso(upcoming[0]) if upcoming else None,
+            "hours_per_day": count,
+            "contiguous": bool(self.settings.get("cheap_hours_contiguous")),
+        }
+
+    @callback
+    def _cheap_hours_tick(self, now: datetime) -> None:
+        self._merge_hour_prices({}, now)
+        self._notify()
 
     @callback
     def _top_of_hour(self, _now: datetime) -> None:
@@ -751,7 +859,7 @@ class SmartManager:
         self._last_connected = connected
         now_ms = _now_ms()
         self._fire_core_events(
-            self.tracker.set_connection_state(connected, now_ms, self._internal_power())
+            self.tracker.set_connection_state(connected, now_ms, self._internal_power(now_ms))
         )
         if (
             connected
@@ -768,6 +876,8 @@ class SmartManager:
             return
         now_ms = update.timestamp.timestamp() * 1000
         received = update.received
+        if update.counted_energy and self.interval_cost:
+            self._account_interval_cost(sum(update.counted_energy.values()), now_ms)
         if self.full:
             if 33 in received:
                 self._handle_defrost(bool(parse_bool(received[33])), now_ms)
@@ -778,10 +888,30 @@ class SmartManager:
                 if setpoint is not None:
                     self.controller.store_dps4(setpoint)
         # TS handleTuyaData: every message re-evaluates the measured power
-        self._fire_core_events(self.tracker.tick(now_ms, self._internal_power()))
+        self._fire_core_events(self.tracker.tick(now_ms, self._internal_power(now_ms)))
         self._publish_energy()
         if self._started:
             self._notify()
+
+    @callback
+    def _account_interval_cost(self, delta_kwh: float, now_ms: float) -> None:
+        """Add the cost of one counted device interval (delta × price of that interval).
+
+        The delta is reported at the end of its 15-minute interval, so the price of the
+        interval's middle is used (the current price when that hour has no price any more).
+        """
+        po = self.price_optimizer
+        interval_ms = (self.profile.interval_energy[0].interval_minutes * 60_000) / 2
+        price_time = now_ms - interval_ms
+        if not po.get_current_price(price_time):
+            price_time = now_ms
+        if not po.get_current_price(price_time):
+            return
+        po.accumulate_cost(delta_kwh, now_ms=price_time)
+        total = self.coordinator.interval_energy_total(self.profile.energy_total_key or "") or 0.0
+        hourly = po.accumulate_hourly_cost(total, now_ms=now_ms)
+        self.tracker.record_cost(po.get_accumulated_daily_cost(), hourly)
+        self._schedule_save()
 
     @callback
     def _handle_defrost(self, current: bool, now_ms: float) -> None:
@@ -823,7 +953,7 @@ class SmartManager:
     def _energy_tick(self, _now: datetime | None = None) -> None:
         self.sources.async_refresh_timestamps()
         now_ms = _now_ms()
-        self._fire_core_events(self.tracker.tick(now_ms, self._internal_power()))
+        self._fire_core_events(self.tracker.tick(now_ms, self._internal_power(now_ms)))
         self._publish_energy()
         self._notify()
         self._schedule_save()
@@ -1503,6 +1633,7 @@ class SmartManager:
                 self.values["cop_method"] = "disabled"
         else:
             self._publish_prices(now_ms)
+        self._publish_cheap_hours(dt_util.utcnow())
         self._notify()
 
     def _publish_energy(self) -> None:

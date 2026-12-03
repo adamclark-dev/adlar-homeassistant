@@ -1,0 +1,112 @@
+blueprint:
+  name: Adlar heat pump - hot water in cheap hours
+  description: >-
+    Switches the Adlar water heater to another operation mode while the
+    "Cheap hours" binary sensor of the Adlar Heat Pump integration is on
+    (the cheapest hours of the day), and back afterwards. Optionally raises
+    the target temperature during the cheap hours.
+
+
+    Fjord water heaters support the modes eco, auto and boost; the Aurora
+    hot water entity supports heat_pump and off. The target temperature is
+    left unchanged when it is 0.
+  domain: automation
+  source_url: https://github.com/adamclark-dev/adlar-homeassistant/blob/main/blueprints/automation/adlar_heatpump/cheap_hours_hot_water.yaml
+  input:
+    cheap_hours_sensor:
+      name: Cheap hours sensor
+      description: The "Cheap hours" binary sensor of the heat pump.
+      selector:
+        entity:
+          filter:
+            - integration: adlar_heatpump
+              domain: binary_sensor
+    water_heater:
+      name: Water heater
+      description: The water heater entity of the heat pump.
+      selector:
+        entity:
+          filter:
+            - integration: adlar_heatpump
+              domain: water_heater
+    cheap_mode:
+      name: Operation mode during cheap hours
+      default: boost
+      selector:
+        select:
+          custom_value: true
+          options:
+            - eco
+            - auto
+            - boost
+            - heat_pump
+    normal_mode:
+      name: Operation mode afterwards
+      default: eco
+      selector:
+        select:
+          custom_value: true
+          options:
+            - eco
+            - auto
+            - boost
+            - heat_pump
+            - "off"
+    cheap_temperature:
+      name: Target temperature during cheap hours
+      description: 0 keeps the current target temperature.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 75
+          step: 1
+          unit_of_measurement: "°C"
+          mode: box
+
+mode: restart
+max_exceeded: silent
+
+triggers:
+  - trigger: state
+    entity_id: !input cheap_hours_sensor
+    to: "on"
+    id: cheap_start
+  - trigger: state
+    entity_id: !input cheap_hours_sensor
+    from: "on"
+    to: "off"
+    id: cheap_end
+
+variables:
+  cheap_temperature: !input cheap_temperature
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: cheap_start
+        sequence:
+          - action: water_heater.set_operation_mode
+            target:
+              entity_id: !input water_heater
+            data:
+              operation_mode: !input cheap_mode
+          - if:
+              - condition: template
+                value_template: "{{ cheap_temperature | float(0) > 0 }}"
+            then:
+              - action: water_heater.set_temperature
+                target:
+                  entity_id: !input water_heater
+                data:
+                  temperature: "{{ cheap_temperature | float }}"
+      - conditions:
+          - condition: trigger
+            id: cheap_end
+        sequence:
+          - action: water_heater.set_operation_mode
+            target:
+              entity_id: !input water_heater
+            data:
+              operation_mode: !input normal_mode

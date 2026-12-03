@@ -1,4 +1,4 @@
-"""Constants for the Adlar Heat Pump (Tuya local) integration."""
+"""Constants for the Adlar Heat Pump integration."""
 
 from datetime import timedelta
 from typing import Final
@@ -47,6 +47,12 @@ LAN_DISCOVERY_TIMEOUT: Final = 25.0  # tinytuya broadcast scan (SCANTIME 18 s) p
 KEY_ERROR_ISSUE_THRESHOLD: Final = 3  # consecutive decrypt/version failures -> repair issue
 
 ISSUE_INVALID_KEY: Final = "invalid_key_or_version"
+ISSUE_ELECTRIC_ONLY: Final = "electric_only_heating"
+ISSUE_COMPRESSOR_PROTECTION: Final = "compressor_protection"
+ISSUE_DEVICE_FAULT: Final = "device_fault"
+
+# Bus event of the integration (type = Homey trigger id, e.g. "fault_detected")
+EVENT_ADLAR: Final = "adlar_heatpump_event"
 
 STORAGE_VERSION: Final = 1
 

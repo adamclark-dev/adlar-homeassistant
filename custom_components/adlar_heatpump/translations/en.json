@@ -204,7 +204,7 @@
               "wind_speed_entity": "Optional wind speed for wind correction; m/s and other units are converted to km/h.",
               "solar_power_entity": "Optional PV production, converted to solar radiation with the solar panel size.",
               "solar_radiation_entity": "Optional global radiation sensor for the building model.",
-              "electricity_price_entity": "Day-ahead price sensor (Nord Pool, ENTSO-e, Tibber-style or generic price list attributes); the state alone is used as the current price otherwise."
+              "electricity_price_entity": "Day-ahead price sensor (Nord Pool, ENTSO-e, Octopus Energy, Tibber-style or generic price list attributes); the state alone is used as the current price otherwise. For Octopus Energy, select the electricity current rate sensor: today's and tomorrow's rates are read from its day-rates events."
             }
           },
           "cop": {
@@ -333,7 +333,9 @@
               "daily_cost_threshold": "Daily cost alert threshold",
               "adaptive_price_block_hours": "Price Block Size",
               "adaptive_price_warning_hours": "Expensive Block Warning Time",
-              "adaptive_price_trend_hours": "Price Trend Analysis Window"
+              "adaptive_price_trend_hours": "Price Trend Analysis Window",
+              "cheap_hours_per_day": "Cheap hours per day",
+              "cheap_hours_contiguous": "Cheap hours in one block"
             },
             "data_description": {
               "price_optimizer_enabled": "Optimize heating based on day-ahead energy prices from the electricity price source entity (or the set_energy_prices action). Pre-heats during low prices, reduces during high prices. Requires a dynamic energy contract.",
@@ -350,7 +352,9 @@
               "daily_cost_threshold": "Fire the daily_cost_threshold event when the daily energy cost exceeds this amount (in your currency).",
               "adaptive_price_block_hours": "Size of the cheapest/most expensive blocks for day-ahead planning (cheapest_block_started event, cheapest block sensor). Default: 4 hours.",
               "adaptive_price_warning_hours": "Fire the expensive_block_approaching event this many hours before an expensive block starts. Default: 2 hours.",
-              "adaptive_price_trend_hours": "Number of future hours analysed for the price_trend_changed event (rising/falling/stable). Default: 6 hours."
+              "adaptive_price_trend_hours": "Number of future hours analysed for the price_trend_changed event (rising/falling/stable). Default: 6 hours.",
+              "cheap_hours_per_day": "Number of cheapest hours of each day for the cheap hours binary sensor.",
+              "cheap_hours_contiguous": "Pick the cheapest block of consecutive hours instead of the cheapest separate hours."
             }
           },
           "cop_optimizer": {
@@ -400,10 +404,32 @@
               "daily_consumption_threshold_kwh": "Fire the daily_consumption_threshold event once per day when the measured consumption exceeds this value (kWh).",
               "power_thresholds": "Comma-separated power values in W, e.g. 1500, 3000. The power_threshold_exceeded event fires once when the measured power rises above a threshold (5% hysteresis, 5-minute cooldown)."
             }
+          },
+          "hot_water": {
+            "name": "Hot water estimate",
+            "description": "A conservative estimate of the usable hot water, assuming a fully mixed tank.",
+            "data": {
+              "tank_volume_l": "Tank volume",
+              "cold_water_temp": "Cold water temperature",
+              "shower_temp": "Shower temperature",
+              "shower_flow_lpm": "Shower flow",
+              "shower_minutes": "Shower duration"
+            },
+            "data_description": {
+              "tank_volume_l": "Volume of the hot water tank.",
+              "cold_water_temp": "Temperature of the incoming mains water.",
+              "shower_temp": "Mixed temperature at the shower head.",
+              "shower_flow_lpm": "Flow of the shower head.",
+              "shower_minutes": "Length of one shower."
+            }
           }
         },
         "description": "Connection and smart features. Sections that do not apply to this model are hidden."
       }
+    },
+    "error": {
+      "price_entity_export": "This is an Octopus Energy export (feed-in) entity. Select the import electricity rate.",
+      "price_entity_gas": "This is an Octopus Energy gas entity. Select the electricity rate."
     }
   },
   "selector": {
@@ -529,6 +555,9 @@
       },
       "heater_running": {
         "name": "Electric heater"
+      },
+      "cheap_hours": {
+        "name": "Cheap hours"
       }
     },
     "climate": {
@@ -657,36 +686,42 @@
           "communication_error": "Communication error",
           "eev_valve_fault": "EEV valve fault",
           "system_pressure_abnormal": "System pressure abnormal",
-          "unknown": "Unknown fault",
-          "err_none": "No fault",
-          "err_01_s1": "ERR_01_S1",
-          "err_02_s2": "ERR_02_S2",
-          "err_03_s3": "ERR_03_S3",
-          "err_04_s4": "ERR_04_S4",
-          "err_05_s5": "ERR_05_S5",
-          "err_06_s6": "ERR_06_S6",
-          "err_11_s1": "ERR_11_S1",
-          "err_12_s2": "ERR_12_S2",
-          "err_13_s3": "ERR_13_S3",
-          "err_14_s4": "ERR_14_S4",
-          "err_15_s5": "ERR_15_S5",
-          "err_16_s6": "ERR_16_S6",
-          "err_20_ta": "ERR_20_TA",
-          "err_21_df": "ERR_21_DF",
-          "err_22_lt": "ERR_22_LT",
-          "err_23_lp": "ERR_23_LP",
-          "err_24_hp": "ERR_24_HP",
-          "err_25_fs": "ERR_25_FS",
-          "err_30_flux": "ERR_30_FLUX",
-          "err_31_tempb": "ERR_31_TEMPB",
-          "err_40_lat": "ERR_40_LAT",
-          "err_41_def": "ERR_41_DEF",
-          "err_42_pv": "ERR_42_PV"
+          "unknown": "Unknown fault"
         },
         "state_attributes": {
           "code": {
             "name": "Fault code"
           }
+        }
+      },
+      "last_fault": {
+        "name": "Last fault",
+        "state": {
+          "err_none": "No fault",
+          "err_01_s1": "Tank sensor disconnected",
+          "err_02_s2": "Air sensor disconnected",
+          "err_03_s3": "Evaporator sensor disconnected",
+          "err_04_s4": "Solar sensor disconnected",
+          "err_05_s5": "Sensor 5 fault",
+          "err_06_s6": "Sensor 6 fault",
+          "err_11_s1": "Tank sensor short circuit",
+          "err_12_s2": "Air sensor short circuit",
+          "err_13_s3": "Evaporator sensor short circuit",
+          "err_14_s4": "Solar sensor short circuit",
+          "err_15_s5": "Sensor 5 fault",
+          "err_16_s6": "Sensor 6 fault",
+          "err_20_ta": "Tank water too hot",
+          "err_21_df": "Too many defrost cycles",
+          "err_22_lt": "Tank water below 0 °C",
+          "err_23_lp": "Low pressure protection",
+          "err_24_hp": "High pressure protection",
+          "err_25_fs": "Solar flow switch protection",
+          "err_30_flux": "Water flow fault",
+          "err_31_tempb": "Fault 31 (TEMPB)",
+          "err_40_lat": "Low outside temperature mode",
+          "err_41_def": "Defrost",
+          "err_42_pv": "Solar PV mode",
+          "unknown": "Unknown fault"
         }
       },
       "eev_steps": {
@@ -785,13 +820,13 @@
         "name": "Compressor state",
         "state": {
           "disabled": "Disabled",
-          "enabled": "Enabled",
+          "enabled": "Standby",
           "timer": "Start delay",
           "active": "Running",
-          "lp": "Low pressure",
-          "hp": "High pressure",
-          "temp": "Temperature limit",
-          "lat": "LAT",
+          "lp": "Stopped: low pressure",
+          "hp": "Stopped: high pressure",
+          "temp": "Stopped: sensor fault",
+          "lat": "Paused: low outside temperature",
           "df": "Defrosting",
           "unknown": "Unknown"
         }
@@ -800,12 +835,12 @@
         "name": "Electric heater state",
         "state": {
           "disabled": "Disabled",
-          "enabled": "Enabled",
+          "enabled": "Standby",
           "timer": "Start delay",
           "active": "Running",
-          "tc": "TC",
           "ma": "Heating",
-          "ta": "TA",
+          "tc": "Heating (backup: long heat pump run)",
+          "ta": "Heating (backup: tank too cold)",
           "unknown": "Unknown"
         }
       },
@@ -813,7 +848,7 @@
         "name": "Disinfection state",
         "state": {
           "disabled": "Disabled",
-          "enabled": "Enabled",
+          "enabled": "Scheduled",
           "active": "Running",
           "unknown": "Unknown"
         }
@@ -822,10 +857,10 @@
         "name": "Auxiliary state",
         "state": {
           "disabled": "Disabled",
-          "enabled": "Enabled",
+          "enabled": "Standby",
           "timer": "Start delay",
           "active": "Running",
-          "error": "Error",
+          "error": "Fault",
           "unknown": "Unknown"
         }
       },
@@ -834,7 +869,7 @@
         "state": {
           "disabled": "Disabled",
           "enable": "Enabled",
-          "active": "Running",
+          "active": "Active",
           "unknown": "Unknown"
         }
       },
@@ -843,16 +878,16 @@
         "state": {
           "disabled": "Disabled",
           "enabled": "Enabled",
-          "active": "Running",
-          "none": "None",
+          "active": "Active",
+          "none": "Not fitted",
           "unknown": "Unknown"
         }
       },
       "fan_state": {
         "name": "Fan state",
         "state": {
-          "disabled": "Disabled",
-          "enabled": "Enabled",
+          "disabled": "Off",
+          "enabled": "Standby",
           "loading": "Starting",
           "active": "Running",
           "unknown": "Unknown"
@@ -1026,6 +1061,27 @@
       },
       "defrost_minutes_24h": {
         "name": "Defrost time (24 h)"
+      },
+      "heater_power": {
+        "name": "Heater power (15-min average)"
+      },
+      "compressor_power": {
+        "name": "Compressor power (15-min average)"
+      },
+      "total_power": {
+        "name": "Total power (15-min average)"
+      },
+      "hot_water_available": {
+        "name": "Hot water available"
+      },
+      "showers_available": {
+        "name": "Showers available"
+      },
+      "hot_water_energy_stored": {
+        "name": "Hot water energy stored"
+      },
+      "last_disinfection": {
+        "name": "Last disinfection"
       }
     },
     "switch": {
@@ -1077,6 +1133,9 @@
       },
       "reset_external_energy_daily": {
         "name": "Reset external energy today"
+      },
+      "start_disinfection": {
+        "name": "Start disinfection"
       }
     }
   },
@@ -1140,6 +1199,37 @@
     "invalid_key_or_version": {
       "title": "Cannot decrypt data from {name}",
       "description": "The heat pump at {host} answers, but its data cannot be decrypted with the configured local key and protocol version {version}. The local key changes when the device is re-paired in the Tuya / Smart Life app. Open the integration, choose **Reconfigure** and sign in with Smart Life / Tuya Smart to read the current local key, or enter it (and the protocol version) manually."
+    },
+    "electric_only_heating": {
+      "title": "{name} heats water with the electric heater only",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Enable the heat pump of {name}",
+            "description": "For at least 30 minutes {name} has been heating water with the electric heater only, because the heat pump (compressor) is disabled.\n\nThe heat pump heats water about 3 times more cheaply than the electric heater. Low outside temperature mode (LAT) is handled by the unit itself, also while the heat pump is enabled: below its limit it switches to the electric heater automatically.\n\nSubmit to enable the heat pump. Note: the electric heater stays enabled, so it can still help when needed."
+          }
+        },
+        "abort": {
+          "device_unavailable": "The heat pump is not connected. Try again when it is online.",
+          "not_confirmed": "The heat pump did not confirm within 10 seconds that the heat pump is enabled. Check the unit and try again."
+        }
+      }
+    },
+    "compressor_protection_lp": {
+      "title": "{name}: compressor stopped by low pressure protection",
+      "description": "The compressor of {name} stopped to protect itself (low pressure). Possible causes: very cold air, low refrigerant or a loose pressure-switch connector.\n\nThis issue disappears when the compressor leaves the protection state."
+    },
+    "compressor_protection_hp": {
+      "title": "{name}: compressor stopped by high pressure protection",
+      "description": "The compressor of {name} stopped to protect itself (high pressure). Possible causes: blocked expansion valve or filter, or a loose pressure-switch connector.\n\nThis issue disappears when the compressor leaves the protection state."
+    },
+    "compressor_protection_temp": {
+      "title": "{name}: compressor stopped by a sensor fault",
+      "description": "The compressor of {name} stopped to protect itself (sensor fault). A temperature probe reports an abnormal value. Check the probes and connectors or contact your installer.\n\nThis issue disappears when the compressor leaves the protection state."
+    },
+    "device_fault": {
+      "title": "{name} reports a fault",
+      "description": "{name} reports fault code {code}: {fault}.\n\nThis issue disappears when the heat pump no longer reports the fault. If it persists, check the unit or contact your installer."
     }
   },
   "services": {

@@ -204,7 +204,7 @@
               "wind_speed_entity": "Optionale Windgeschwindigkeit für die Windkorrektur; m/s und andere Einheiten werden in km/h umgerechnet.",
               "solar_power_entity": "Optionale PV-Erzeugung, wird mit der Größe der Solaranlage in Sonnenstrahlung umgerechnet.",
               "solar_radiation_entity": "Optionaler Globalstrahlungssensor für das Gebäudemodell.",
-              "electricity_price_entity": "Day-Ahead-Preissensor (Nord Pool, ENTSO-e, Tibber-ähnliche oder allgemeine Preislisten-Attribute); andernfalls wird nur der Zustand als aktueller Preis verwendet."
+              "electricity_price_entity": "Day-Ahead-Preissensor (Nord Pool, ENTSO-e, Octopus Energy, Tibber-ähnliche oder allgemeine Preislisten-Attribute); andernfalls wird nur der Zustand als aktueller Preis verwendet. Wähle für Octopus Energy den Sensor des aktuellen Stromtarifs: Die Tarife von heute und morgen werden aus den zugehörigen Tagestarif-Events gelesen."
             }
           },
           "cop": {
@@ -333,7 +333,9 @@
               "daily_cost_threshold": "Warnschwelle für Tageskosten",
               "adaptive_price_block_hours": "Preisblock-Größe",
               "adaptive_price_warning_hours": "Warnzeit vor teurem Block",
-              "adaptive_price_trend_hours": "Analysefenster für den Preistrend"
+              "adaptive_price_trend_hours": "Analysefenster für den Preistrend",
+              "cheap_hours_per_day": "Günstige Stunden pro Tag",
+              "cheap_hours_contiguous": "Günstige Stunden in einem Block"
             },
             "data_description": {
               "price_optimizer_enabled": "Optimiert das Heizen anhand von Day-Ahead-Energiepreisen aus der Strompreis-Quell-Entität (oder der Aktion set_energy_prices). Heizt bei niedrigen Preisen vor und reduziert bei hohen Preisen. Erfordert einen dynamischen Energievertrag.",
@@ -350,7 +352,9 @@
               "daily_cost_threshold": "Löst das Ereignis daily_cost_threshold aus, wenn die täglichen Energiekosten diesen Betrag überschreiten (in deiner Währung).",
               "adaptive_price_block_hours": "Größe der günstigsten/teuersten Blöcke für die Day-Ahead-Planung (Ereignis cheapest_block_started, Sensor für den günstigsten Block). Standard: 4 Stunden.",
               "adaptive_price_warning_hours": "Löst das Ereignis expensive_block_approaching so viele Stunden vor Beginn eines teuren Blocks aus. Standard: 2 Stunden.",
-              "adaptive_price_trend_hours": "Anzahl der zukünftigen Stunden, die für das Ereignis price_trend_changed analysiert werden (steigend/fallend/stabil). Standard: 6 Stunden."
+              "adaptive_price_trend_hours": "Anzahl der zukünftigen Stunden, die für das Ereignis price_trend_changed analysiert werden (steigend/fallend/stabil). Standard: 6 Stunden.",
+              "cheap_hours_per_day": "Anzahl der günstigsten Stunden pro Tag für den Binärsensor günstige Stunden.",
+              "cheap_hours_contiguous": "Den günstigsten Block aufeinanderfolgender Stunden statt der günstigsten einzelnen Stunden wählen."
             }
           },
           "cop_optimizer": {
@@ -400,10 +404,32 @@
               "daily_consumption_threshold_kwh": "Löst das Ereignis daily_consumption_threshold einmal pro Tag aus, wenn der gemessene Verbrauch diesen Wert überschreitet (kWh).",
               "power_thresholds": "Kommagetrennte Leistungswerte in W, z. B. 1500, 3000. Das Ereignis power_threshold_exceeded wird einmal ausgelöst, wenn die gemessene Leistung über einen Schwellenwert steigt (5% Hysterese, 5 Minuten Abklingzeit)."
             }
+          },
+          "hot_water": {
+            "name": "Warmwasser-Schätzung",
+            "description": "Eine vorsichtige Schätzung des nutzbaren Warmwassers unter der Annahme eines vollständig durchmischten Speichers.",
+            "data": {
+              "tank_volume_l": "Speichervolumen",
+              "cold_water_temp": "Kaltwassertemperatur",
+              "shower_temp": "Duschtemperatur",
+              "shower_flow_lpm": "Duschdurchfluss",
+              "shower_minutes": "Duschdauer"
+            },
+            "data_description": {
+              "tank_volume_l": "Volumen des Warmwasserspeichers.",
+              "cold_water_temp": "Temperatur des zulaufenden Leitungswassers.",
+              "shower_temp": "Mischtemperatur am Duschkopf.",
+              "shower_flow_lpm": "Durchfluss des Duschkopfs.",
+              "shower_minutes": "Dauer einer Dusche."
+            }
           }
         },
         "description": "Verbindung und smarte Funktionen. Abschnitte, die für dieses Modell nicht gelten, werden ausgeblendet."
       }
+    },
+    "error": {
+      "price_entity_export": "Dies ist eine Octopus Energy-Entität für die Einspeisung (Export). Wähle den Bezugstarif für Strom.",
+      "price_entity_gas": "Dies ist eine Octopus Energy-Entität für Gas. Wähle den Stromtarif."
     }
   },
   "selector": {
@@ -529,6 +555,9 @@
       },
       "heater_running": {
         "name": "Elektroheizstab"
+      },
+      "cheap_hours": {
+        "name": "Günstige Stunden"
       }
     },
     "climate": {
@@ -657,36 +686,42 @@
           "communication_error": "Kommunikationsfehler",
           "eev_valve_fault": "Störung EEV-Ventil",
           "system_pressure_abnormal": "Systemdruck abnormal",
-          "unknown": "Unbekannte Störung",
-          "err_none": "Keine Störung",
-          "err_01_s1": "ERR_01_S1",
-          "err_02_s2": "ERR_02_S2",
-          "err_03_s3": "ERR_03_S3",
-          "err_04_s4": "ERR_04_S4",
-          "err_05_s5": "ERR_05_S5",
-          "err_06_s6": "ERR_06_S6",
-          "err_11_s1": "ERR_11_S1",
-          "err_12_s2": "ERR_12_S2",
-          "err_13_s3": "ERR_13_S3",
-          "err_14_s4": "ERR_14_S4",
-          "err_15_s5": "ERR_15_S5",
-          "err_16_s6": "ERR_16_S6",
-          "err_20_ta": "ERR_20_TA",
-          "err_21_df": "ERR_21_DF",
-          "err_22_lt": "ERR_22_LT",
-          "err_23_lp": "ERR_23_LP",
-          "err_24_hp": "ERR_24_HP",
-          "err_25_fs": "ERR_25_FS",
-          "err_30_flux": "ERR_30_FLUX",
-          "err_31_tempb": "ERR_31_TEMPB",
-          "err_40_lat": "ERR_40_LAT",
-          "err_41_def": "ERR_41_DEF",
-          "err_42_pv": "ERR_42_PV"
+          "unknown": "Unbekannte Störung"
         },
         "state_attributes": {
           "code": {
             "name": "Fehlercode"
           }
+        }
+      },
+      "last_fault": {
+        "name": "Letzte Störung",
+        "state": {
+          "err_none": "Keine Störung",
+          "err_01_s1": "Speicherfühler getrennt",
+          "err_02_s2": "Luftfühler getrennt",
+          "err_03_s3": "Verdampferfühler getrennt",
+          "err_04_s4": "Solarfühler getrennt",
+          "err_05_s5": "Fühler 5 Störung",
+          "err_06_s6": "Fühler 6 Störung",
+          "err_11_s1": "Kurzschluss Speicherfühler",
+          "err_12_s2": "Kurzschluss Luftfühler",
+          "err_13_s3": "Kurzschluss Verdampferfühler",
+          "err_14_s4": "Kurzschluss Solarfühler",
+          "err_15_s5": "Fühler 5 Störung",
+          "err_16_s6": "Fühler 6 Störung",
+          "err_20_ta": "Speicherwasser zu heiß",
+          "err_21_df": "Zu viele Abtauzyklen",
+          "err_22_lt": "Speicherwasser unter 0 °C",
+          "err_23_lp": "Niederdruckschutz",
+          "err_24_hp": "Hochdruckschutz",
+          "err_25_fs": "Schutz Solar-Strömungsschalter",
+          "err_30_flux": "Wasserdurchflussstörung",
+          "err_31_tempb": "Störung 31 (TEMPB)",
+          "err_40_lat": "Modus niedrige Außentemperatur",
+          "err_41_def": "Abtauen",
+          "err_42_pv": "Solar-PV-Modus",
+          "unknown": "Unbekannte Störung"
         }
       },
       "eev_steps": {
@@ -785,13 +820,13 @@
         "name": "Kompressorstatus",
         "state": {
           "disabled": "Deaktiviert",
-          "enabled": "Aktiviert",
+          "enabled": "Bereitschaft",
           "timer": "Startverzögerung",
           "active": "Läuft",
-          "lp": "Niederdruck",
-          "hp": "Hochdruck",
-          "temp": "Temperaturgrenze",
-          "lat": "LAT",
+          "lp": "Gestoppt: Niederdruck",
+          "hp": "Gestoppt: Hochdruck",
+          "temp": "Gestoppt: Fühlerstörung",
+          "lat": "Pausiert: niedrige Außentemperatur",
           "df": "Abtauen",
           "unknown": "Unbekannt"
         }
@@ -800,12 +835,12 @@
         "name": "Status Elektroheizstab",
         "state": {
           "disabled": "Deaktiviert",
-          "enabled": "Aktiviert",
+          "enabled": "Bereitschaft",
           "timer": "Startverzögerung",
           "active": "Läuft",
-          "tc": "TC",
           "ma": "Heizt",
-          "ta": "TA",
+          "tc": "Heizt (Reserve: lange Wärmepumpenlaufzeit)",
+          "ta": "Heizt (Reserve: Speicher zu kalt)",
           "unknown": "Unbekannt"
         }
       },
@@ -813,7 +848,7 @@
         "name": "Desinfektionsstatus",
         "state": {
           "disabled": "Deaktiviert",
-          "enabled": "Aktiviert",
+          "enabled": "Geplant",
           "active": "Läuft",
           "unknown": "Unbekannt"
         }
@@ -822,10 +857,10 @@
         "name": "Zusatzstatus",
         "state": {
           "disabled": "Deaktiviert",
-          "enabled": "Aktiviert",
+          "enabled": "Bereitschaft",
           "timer": "Startverzögerung",
           "active": "Läuft",
-          "error": "Fehler",
+          "error": "Störung",
           "unknown": "Unbekannt"
         }
       },
@@ -834,7 +869,7 @@
         "state": {
           "disabled": "Deaktiviert",
           "enable": "Aktiviert",
-          "active": "Läuft",
+          "active": "Aktiv",
           "unknown": "Unbekannt"
         }
       },
@@ -843,16 +878,16 @@
         "state": {
           "disabled": "Deaktiviert",
           "enabled": "Aktiviert",
-          "active": "Läuft",
-          "none": "Keine",
+          "active": "Aktiv",
+          "none": "Nicht vorhanden",
           "unknown": "Unbekannt"
         }
       },
       "fan_state": {
         "name": "Lüfterstatus",
         "state": {
-          "disabled": "Deaktiviert",
-          "enabled": "Aktiviert",
+          "disabled": "Aus",
+          "enabled": "Bereitschaft",
           "loading": "Startet",
           "active": "Läuft",
           "unknown": "Unbekannt"
@@ -1026,6 +1061,27 @@
       },
       "defrost_minutes_24h": {
         "name": "Abtaudauer (24 h)"
+      },
+      "heater_power": {
+        "name": "Leistung Elektroheizstab (15-Min.-Mittel)"
+      },
+      "compressor_power": {
+        "name": "Leistung Kompressor (15-Min.-Mittel)"
+      },
+      "total_power": {
+        "name": "Gesamtleistung (15-Min.-Mittel)"
+      },
+      "hot_water_available": {
+        "name": "Verfügbares Warmwasser"
+      },
+      "showers_available": {
+        "name": "Verfügbare Duschen"
+      },
+      "hot_water_energy_stored": {
+        "name": "Gespeicherte Warmwasserenergie"
+      },
+      "last_disinfection": {
+        "name": "Letzte Desinfektion"
       }
     },
     "switch": {
@@ -1077,6 +1133,9 @@
       },
       "reset_external_energy_daily": {
         "name": "Externe Energie heute zurücksetzen"
+      },
+      "start_disinfection": {
+        "name": "Desinfektion starten"
       }
     }
   },
@@ -1140,6 +1199,37 @@
     "invalid_key_or_version": {
       "title": "Daten von {name} können nicht entschlüsselt werden",
       "description": "Die Wärmepumpe unter {host} antwortet, aber ihre Daten können mit dem eingerichteten lokalen Schlüssel und der Protokollversion {version} nicht entschlüsselt werden. Der lokale Schlüssel ändert sich, wenn das Gerät in der Tuya- / Smart Life-App neu gekoppelt wird. Öffne die Integration, wähle **Neu konfigurieren** und melde dich mit Smart Life / Tuya Smart an, um den aktuellen lokalen Schlüssel zu lesen, oder gib ihn (und die Protokollversion) manuell ein."
+    },
+    "electric_only_heating": {
+      "title": "{name} heizt Wasser nur mit dem Elektroheizstab",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Wärmepumpe von {name} einschalten",
+            "description": "{name} heizt seit mindestens 30 Minuten Wasser nur mit dem Elektroheizstab, weil die Wärmepumpe (Kompressor) ausgeschaltet ist.\n\nDie Wärmepumpe erwärmt Wasser etwa 3-mal günstiger als der Elektroheizstab. Den Modus für niedrige Außentemperatur (LAT) regelt das Gerät selbst, auch wenn die Wärmepumpe eingeschaltet ist: Unterhalb der Grenze wechselt es automatisch zum Elektroheizstab.\n\nBestätige, um die Wärmepumpe einzuschalten. Der Elektroheizstab bleibt eingeschaltet und kann bei Bedarf weiter unterstützen."
+          }
+        },
+        "abort": {
+          "device_unavailable": "Die Wärmepumpe ist nicht verbunden. Versuche es erneut, wenn sie online ist.",
+          "not_confirmed": "Die Wärmepumpe hat nicht innerhalb von 10 Sekunden bestätigt, dass die Wärmepumpe eingeschaltet ist. Prüfe das Gerät und versuche es erneut."
+        }
+      }
+    },
+    "compressor_protection_lp": {
+      "title": "{name}: Kompressor durch Niederdruckschutz gestoppt",
+      "description": "Der Kompressor von {name} hat sich zum Schutz abgeschaltet (Niederdruck). Mögliche Ursachen: sehr kalte Luft, zu wenig Kältemittel oder ein lockerer Stecker am Druckschalter.\n\nDiese Meldung verschwindet, sobald der Kompressor den Schutzzustand verlässt."
+    },
+    "compressor_protection_hp": {
+      "title": "{name}: Kompressor durch Hochdruckschutz gestoppt",
+      "description": "Der Kompressor von {name} hat sich zum Schutz abgeschaltet (Hochdruck). Mögliche Ursachen: verstopftes Expansionsventil oder verstopfter Filter oder ein lockerer Stecker am Druckschalter.\n\nDiese Meldung verschwindet, sobald der Kompressor den Schutzzustand verlässt."
+    },
+    "compressor_protection_temp": {
+      "title": "{name}: Kompressor wegen eines Fühlerfehlers gestoppt",
+      "description": "Der Kompressor von {name} hat sich zum Schutz abgeschaltet (Fühlerfehler). Ein Temperaturfühler meldet einen ungewöhnlichen Wert. Prüfe die Fühler und Stecker oder wende dich an deinen Installateur.\n\nDiese Meldung verschwindet, sobald der Kompressor den Schutzzustand verlässt."
+    },
+    "device_fault": {
+      "title": "{name} meldet eine Störung",
+      "description": "{name} meldet den Störungscode {code}: {fault}.\n\nDiese Meldung verschwindet, sobald die Wärmepumpe die Störung nicht mehr meldet. Bleibt sie bestehen, prüfe das Gerät oder wende dich an deinen Installateur."
     }
   },
   "services": {

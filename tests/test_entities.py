@@ -429,13 +429,19 @@ async def test_fjord_energy_accumulation(
 
 
 async def test_fjord_fault(hass: HomeAssistant, fjord_fake: FakeTuya, fjord_entry) -> None:
-    """Fault codes show as enum sensor and problem binary sensor."""
+    """DPS 155 is the error log (last fault); the problem sensor follows the compressor."""
     await setup_entry(hass, fjord_entry)
     fault = entity_id(hass, "sensor", "fault")
+    problem = entity_id(hass, "binary_sensor", "fault_active")
     assert hass.states.get(fault).state == "err_none"
     fjord_fake.push({155: "ERR_23_LP"})
     await wait_for(lambda: hass.states.get(fault).state == "err_23_lp")
-    assert hass.states.get(entity_id(hass, "binary_sensor", "fault_active")).state == STATE_ON
+    # a logged fault is history, not a live problem
+    assert hass.states.get(problem).state == STATE_OFF
+    fjord_fake.push({114: "hp"})
+    await wait_for(lambda: hass.states.get(problem).state == STATE_ON)
+    fjord_fake.push({114: "lat"})
+    await wait_for(lambda: hass.states.get(problem).state == STATE_OFF)
 
 
 async def test_fjord_heater_heating(hass: HomeAssistant, fjord_fake: FakeTuya, fjord_entry) -> None:

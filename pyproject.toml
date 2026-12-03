@@ -1,7 +1,7 @@
 [project]
 name = "adlar-heatpump-ha"
-version = "0.2.1"
-description = "Home Assistant custom integration for Adlar heat pumps (Tuya local)"
+version = "0.3.0"
+description = "Home Assistant custom integration for Adlar heat pumps"
 requires-python = ">=3.14"
 
 [tool.pytest.ini_options]

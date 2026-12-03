@@ -103,3 +103,32 @@ def test_energy_tracker_round_trip() -> None:
     restored = EnergyTracker.from_dict(data, time_zone=ZoneInfo("Europe/Amsterdam"))
     assert restored.to_dict() == data
     assert data["cumulative_energy_kwh"] == pytest.approx(1.2 * 50 / 3600)
+
+
+def test_daily_threshold_not_refired_after_restart() -> None:
+    """A daily threshold crossed before a restart does not fire again the same day."""
+    start = 1_768_430_400_000
+    events: list[dict[str, Any]] = []
+    tracker = EnergyTracker(
+        time_zone=ZoneInfo("Europe/Amsterdam"), daily_consumption_threshold_kwh=0.01
+    )
+    tracker.initialize(start)
+    tracker.set_connection_state(True, start, None)
+    for k in range(1, 7):
+        t = start + k * 10_000
+        events.extend(tracker.tick(t, InternalPowerReading(6000, t)))
+    assert [e["id"] for e in events].count("daily_consumption_threshold") == 1
+
+    restarted = EnergyTracker.from_dict(
+        tracker.to_dict(),
+        time_zone=ZoneInfo("Europe/Amsterdam"),
+        daily_consumption_threshold_kwh=0.01,
+    )
+    later = start + 120_000
+    events = restarted.initialize(later)
+    events += restarted.set_connection_state(True, later, None)
+    for k in range(1, 4):
+        t = later + k * 10_000
+        events.extend(restarted.tick(t, InternalPowerReading(6000, t)))
+    assert restarted.daily_consumption_kwh > 0.01
+    assert not [e for e in events if e["id"] == "daily_consumption_threshold"]

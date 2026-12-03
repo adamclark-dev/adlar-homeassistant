@@ -204,7 +204,7 @@
               "wind_speed_entity": "Vitesse du vent facultative pour la correction du vent ; les m/s et autres unités sont convertis en km/h.",
               "solar_power_entity": "Production photovoltaïque facultative, convertie en rayonnement solaire à l'aide de la taille des panneaux solaires.",
               "solar_radiation_entity": "Capteur de rayonnement global facultatif pour le modèle du bâtiment.",
-              "electricity_price_entity": "Capteur de prix day-ahead (Nord Pool, ENTSO-e, style Tibber ou attributs de liste de prix génériques) ; sinon, seul l'état est utilisé comme prix actuel."
+              "electricity_price_entity": "Capteur de prix day-ahead (Nord Pool, ENTSO-e, Octopus Energy, style Tibber ou attributs de liste de prix génériques) ; sinon, seul l'état est utilisé comme prix actuel. Pour Octopus Energy, sélectionnez le capteur du tarif d'électricité actuel : les tarifs d'aujourd'hui et de demain sont lus dans ses événements de tarifs journaliers."
             }
           },
           "cop": {
@@ -333,7 +333,9 @@
               "daily_cost_threshold": "Seuil d'alerte de coût quotidien",
               "adaptive_price_block_hours": "Taille du bloc de prix",
               "adaptive_price_warning_hours": "Délai d'avertissement de bloc coûteux",
-              "adaptive_price_trend_hours": "Fenêtre d'analyse de la tendance des prix"
+              "adaptive_price_trend_hours": "Fenêtre d'analyse de la tendance des prix",
+              "cheap_hours_per_day": "Heures creuses par jour",
+              "cheap_hours_contiguous": "Heures creuses en un seul bloc"
             },
             "data_description": {
               "price_optimizer_enabled": "Optimise le chauffage selon les prix de l'énergie day-ahead provenant de l'entité source du prix de l'électricité (ou de l'action set_energy_prices). Préchauffe lorsque les prix sont bas, réduit lorsqu'ils sont élevés. Nécessite un contrat d'énergie dynamique.",
@@ -350,7 +352,9 @@
               "daily_cost_threshold": "Déclenche l'événement daily_cost_threshold lorsque le coût énergétique quotidien dépasse ce montant (dans votre devise).",
               "adaptive_price_block_hours": "Taille des blocs les moins chers/les plus chers pour la planification day-ahead (événement cheapest_block_started, capteur du bloc le moins cher). Par défaut : 4 heures.",
               "adaptive_price_warning_hours": "Déclenche l'événement expensive_block_approaching autant d'heures avant le début d'un bloc coûteux. Par défaut : 2 heures.",
-              "adaptive_price_trend_hours": "Nombre d'heures futures analysées pour l'événement price_trend_changed (hausse/baisse/stable). Par défaut : 6 heures."
+              "adaptive_price_trend_hours": "Nombre d'heures futures analysées pour l'événement price_trend_changed (hausse/baisse/stable). Par défaut : 6 heures.",
+              "cheap_hours_per_day": "Nombre d'heures les moins chères de chaque jour pour le capteur binaire heures creuses.",
+              "cheap_hours_contiguous": "Choisir le bloc d'heures consécutives le moins cher au lieu des heures séparées les moins chères."
             }
           },
           "cop_optimizer": {
@@ -400,10 +404,32 @@
               "daily_consumption_threshold_kwh": "Déclenche l'événement daily_consumption_threshold une fois par jour lorsque la consommation mesurée dépasse cette valeur (kWh).",
               "power_thresholds": "Valeurs de puissance en W séparées par des virgules, par ex. 1500, 3000. L'événement power_threshold_exceeded se déclenche une fois lorsque la puissance mesurée dépasse un seuil (hystérésis de 5 %, délai de 5 minutes)."
             }
+          },
+          "hot_water": {
+            "name": "Estimation de l'eau chaude",
+            "description": "Une estimation prudente de l'eau chaude utilisable, en supposant un ballon entièrement mélangé.",
+            "data": {
+              "tank_volume_l": "Volume du ballon",
+              "cold_water_temp": "Température de l'eau froide",
+              "shower_temp": "Température de la douche",
+              "shower_flow_lpm": "Débit de la douche",
+              "shower_minutes": "Durée d'une douche"
+            },
+            "data_description": {
+              "tank_volume_l": "Volume du ballon d'eau chaude.",
+              "cold_water_temp": "Température de l'eau du réseau entrante.",
+              "shower_temp": "Température mitigée au pommeau de douche.",
+              "shower_flow_lpm": "Débit du pommeau de douche.",
+              "shower_minutes": "Durée d'une douche."
+            }
           }
         },
         "description": "Connexion et fonctions intelligentes. Les sections qui ne s'appliquent pas à ce modèle sont masquées."
       }
+    },
+    "error": {
+      "price_entity_export": "Il s'agit d'une entité Octopus Energy d'injection (export). Sélectionnez le tarif d'électricité importée.",
+      "price_entity_gas": "Il s'agit d'une entité Octopus Energy pour le gaz. Sélectionnez le tarif d'électricité."
     }
   },
   "selector": {
@@ -529,6 +555,9 @@
       },
       "heater_running": {
         "name": "Résistance électrique"
+      },
+      "cheap_hours": {
+        "name": "Heures creuses"
       }
     },
     "climate": {
@@ -657,36 +686,42 @@
           "communication_error": "Erreur de communication",
           "eev_valve_fault": "Défaut du détendeur EEV",
           "system_pressure_abnormal": "Pression du système anormale",
-          "unknown": "Défaut inconnu",
-          "err_none": "Aucun défaut",
-          "err_01_s1": "ERR_01_S1",
-          "err_02_s2": "ERR_02_S2",
-          "err_03_s3": "ERR_03_S3",
-          "err_04_s4": "ERR_04_S4",
-          "err_05_s5": "ERR_05_S5",
-          "err_06_s6": "ERR_06_S6",
-          "err_11_s1": "ERR_11_S1",
-          "err_12_s2": "ERR_12_S2",
-          "err_13_s3": "ERR_13_S3",
-          "err_14_s4": "ERR_14_S4",
-          "err_15_s5": "ERR_15_S5",
-          "err_16_s6": "ERR_16_S6",
-          "err_20_ta": "ERR_20_TA",
-          "err_21_df": "ERR_21_DF",
-          "err_22_lt": "ERR_22_LT",
-          "err_23_lp": "ERR_23_LP",
-          "err_24_hp": "ERR_24_HP",
-          "err_25_fs": "ERR_25_FS",
-          "err_30_flux": "ERR_30_FLUX",
-          "err_31_tempb": "ERR_31_TEMPB",
-          "err_40_lat": "ERR_40_LAT",
-          "err_41_def": "ERR_41_DEF",
-          "err_42_pv": "ERR_42_PV"
+          "unknown": "Défaut inconnu"
         },
         "state_attributes": {
           "code": {
             "name": "Code de défaut"
           }
+        }
+      },
+      "last_fault": {
+        "name": "Dernier défaut",
+        "state": {
+          "err_none": "Aucun défaut",
+          "err_01_s1": "Sonde du ballon déconnectée",
+          "err_02_s2": "Sonde d'air déconnectée",
+          "err_03_s3": "Sonde de l'évaporateur déconnectée",
+          "err_04_s4": "Sonde solaire déconnectée",
+          "err_05_s5": "Défaut sonde 5",
+          "err_06_s6": "Défaut sonde 6",
+          "err_11_s1": "Sonde du ballon en court-circuit",
+          "err_12_s2": "Sonde d'air en court-circuit",
+          "err_13_s3": "Sonde de l'évaporateur en court-circuit",
+          "err_14_s4": "Sonde solaire en court-circuit",
+          "err_15_s5": "Défaut sonde 5",
+          "err_16_s6": "Défaut sonde 6",
+          "err_20_ta": "Eau du ballon trop chaude",
+          "err_21_df": "Trop de cycles de dégivrage",
+          "err_22_lt": "Eau du ballon sous 0 °C",
+          "err_23_lp": "Protection basse pression",
+          "err_24_hp": "Protection haute pression",
+          "err_25_fs": "Protection du contrôleur de débit solaire",
+          "err_30_flux": "Défaut de débit d'eau",
+          "err_31_tempb": "Défaut 31 (TEMPB)",
+          "err_40_lat": "Mode basse température extérieure",
+          "err_41_def": "Dégivrage",
+          "err_42_pv": "Mode solaire PV",
+          "unknown": "Défaut inconnu"
         }
       },
       "eev_steps": {
@@ -785,13 +820,13 @@
         "name": "État du compresseur",
         "state": {
           "disabled": "Désactivé",
-          "enabled": "Activé",
+          "enabled": "En veille",
           "timer": "Délai de démarrage",
           "active": "En marche",
-          "lp": "Basse pression",
-          "hp": "Haute pression",
-          "temp": "Limite de température",
-          "lat": "LAT",
+          "lp": "Arrêté : basse pression",
+          "hp": "Arrêté : haute pression",
+          "temp": "Arrêté : défaut de sonde",
+          "lat": "En pause : basse température extérieure",
           "df": "Dégivrage",
           "unknown": "Inconnu"
         }
@@ -800,12 +835,12 @@
         "name": "État de la résistance électrique",
         "state": {
           "disabled": "Désactivé",
-          "enabled": "Activé",
+          "enabled": "En veille",
           "timer": "Délai de démarrage",
           "active": "En marche",
-          "tc": "TC",
           "ma": "En chauffe",
-          "ta": "TA",
+          "tc": "En chauffe (secours : longue marche de la pompe à chaleur)",
+          "ta": "En chauffe (secours : ballon trop froid)",
           "unknown": "Inconnu"
         }
       },
@@ -813,7 +848,7 @@
         "name": "État de la désinfection",
         "state": {
           "disabled": "Désactivé",
-          "enabled": "Activé",
+          "enabled": "Planifiée",
           "active": "En marche",
           "unknown": "Inconnu"
         }
@@ -822,10 +857,10 @@
         "name": "État auxiliaire",
         "state": {
           "disabled": "Désactivé",
-          "enabled": "Activé",
+          "enabled": "En veille",
           "timer": "Délai de démarrage",
           "active": "En marche",
-          "error": "Erreur",
+          "error": "Défaut",
           "unknown": "Inconnu"
         }
       },
@@ -834,7 +869,7 @@
         "state": {
           "disabled": "Désactivé",
           "enable": "Activé",
-          "active": "En marche",
+          "active": "Actif",
           "unknown": "Inconnu"
         }
       },
@@ -843,16 +878,16 @@
         "state": {
           "disabled": "Désactivé",
           "enabled": "Activé",
-          "active": "En marche",
-          "none": "Aucun",
+          "active": "Actif",
+          "none": "Non installé",
           "unknown": "Inconnu"
         }
       },
       "fan_state": {
         "name": "État du ventilateur",
         "state": {
-          "disabled": "Désactivé",
-          "enabled": "Activé",
+          "disabled": "Arrêté",
+          "enabled": "En veille",
           "loading": "Démarrage",
           "active": "En marche",
           "unknown": "Inconnu"
@@ -1026,6 +1061,27 @@
       },
       "defrost_minutes_24h": {
         "name": "Durée de dégivrage (24 h)"
+      },
+      "heater_power": {
+        "name": "Puissance de la résistance (moyenne 15 min)"
+      },
+      "compressor_power": {
+        "name": "Puissance du compresseur (moyenne 15 min)"
+      },
+      "total_power": {
+        "name": "Puissance totale (moyenne 15 min)"
+      },
+      "hot_water_available": {
+        "name": "Eau chaude disponible"
+      },
+      "showers_available": {
+        "name": "Douches disponibles"
+      },
+      "hot_water_energy_stored": {
+        "name": "Énergie stockée dans l'eau chaude"
+      },
+      "last_disinfection": {
+        "name": "Dernière désinfection"
       }
     },
     "switch": {
@@ -1077,6 +1133,9 @@
       },
       "reset_external_energy_daily": {
         "name": "Réinitialiser l'énergie externe d'aujourd'hui"
+      },
+      "start_disinfection": {
+        "name": "Lancer la désinfection"
       }
     }
   },
@@ -1140,6 +1199,37 @@
     "invalid_key_or_version": {
       "title": "Impossible de déchiffrer les données de {name}",
       "description": "La pompe à chaleur à l'adresse {host} répond, mais ses données ne peuvent pas être déchiffrées avec la clé locale configurée et la version du protocole {version}. La clé locale change lorsque l'appareil est de nouveau appairé dans l'application Tuya / Smart Life. Ouvrez l'intégration, choisissez **Reconfigurer** et connectez-vous avec Smart Life / Tuya Smart pour lire la clé locale actuelle, ou saisissez-la (avec la version du protocole) manuellement."
+    },
+    "electric_only_heating": {
+      "title": "{name} chauffe l'eau uniquement avec la résistance électrique",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Activer la pompe à chaleur de {name}",
+            "description": "Depuis au moins 30 minutes, {name} chauffe l'eau uniquement avec la résistance électrique, car la pompe à chaleur (compresseur) est désactivée.\n\nLa pompe à chaleur chauffe l'eau environ 3 fois moins cher que la résistance électrique. Le mode basse température extérieure (LAT) est géré par l'appareil lui-même, même lorsque la pompe à chaleur est activée : sous sa limite, il passe automatiquement à la résistance électrique.\n\nValidez pour activer la pompe à chaleur. La résistance électrique reste activée et peut encore prendre le relais si nécessaire."
+          }
+        },
+        "abort": {
+          "device_unavailable": "La pompe à chaleur n'est pas connectée. Réessayez lorsqu'elle est en ligne.",
+          "not_confirmed": "La pompe à chaleur n'a pas confirmé dans les 10 secondes que la pompe à chaleur est activée. Vérifiez l'appareil et réessayez."
+        }
+      }
+    },
+    "compressor_protection_lp": {
+      "title": "{name} : compresseur arrêté par la protection basse pression",
+      "description": "Le compresseur de {name} s'est arrêté pour se protéger (basse pression). Causes possibles : air très froid, manque de fluide frigorigène ou connecteur du pressostat desserré.\n\nCe problème disparaît lorsque le compresseur quitte l'état de protection."
+    },
+    "compressor_protection_hp": {
+      "title": "{name} : compresseur arrêté par la protection haute pression",
+      "description": "Le compresseur de {name} s'est arrêté pour se protéger (haute pression). Causes possibles : détendeur ou filtre obstrué, ou connecteur du pressostat desserré.\n\nCe problème disparaît lorsque le compresseur quitte l'état de protection."
+    },
+    "compressor_protection_temp": {
+      "title": "{name} : compresseur arrêté par un défaut de sonde",
+      "description": "Le compresseur de {name} s'est arrêté pour se protéger (défaut de sonde). Une sonde de température indique une valeur anormale. Vérifiez les sondes et les connecteurs ou contactez votre installateur.\n\nCe problème disparaît lorsque le compresseur quitte l'état de protection."
+    },
+    "device_fault": {
+      "title": "{name} signale un défaut",
+      "description": "{name} signale le code de défaut {code} : {fault}.\n\nCe problème disparaît lorsque la pompe à chaleur ne signale plus le défaut. S'il persiste, vérifiez l'appareil ou contactez votre installateur."
     }
   },
   "services": {

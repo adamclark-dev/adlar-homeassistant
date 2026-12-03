@@ -20,7 +20,7 @@ from typing import Any, Literal
 _LOGGER = logging.getLogger(__name__)
 
 type DpsKind = Literal["bool", "number", "enum", "string"]
-type DpsPlatform = Literal["sensor", "binary_sensor", "select", "number", "switch"]
+type DpsPlatform = Literal["sensor", "binary_sensor", "select", "number", "switch", "button"]
 type DpsTransform = Literal["firmware"]
 type EntityCategoryName = Literal["config", "diagnostic"]
 
@@ -87,6 +87,8 @@ class DpsDef:
     transform: DpsTransform | None = None
     # expose the raw device value as a "code" state attribute (e.g. fault codes)
     expose_raw: bool = False
+    # button: raw-compatible value written when pressed
+    press_value: Any = None
 
     @property
     def tkey(self) -> str:
@@ -106,13 +108,15 @@ class DpsDef:
 class IntervalEnergyDef:
     """A DPS reporting energy consumed during the last fixed interval (a delta).
 
-    The coordinator accumulates these deltas into a persisted ``total_increasing`` total.
+    The coordinator accumulates these deltas into a persisted ``total_increasing`` total;
+    ``power_key`` is the sensor showing the average power of the latest interval.
     """
 
     dp: int
     key: str
     scale: int
     interval_minutes: int = 15
+    power_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +193,10 @@ class Profile:
     firmware_key: str | None = None
     # sensor key of the sum of all interval-energy totals (None = no combined sensor)
     energy_total_key: str | None = None
+    # sensor key of the summed interval power (None = no combined power sensor)
+    power_total_key: str | None = None
+    # DpsDef key of the domestic hot water tank temperature (hot water estimate)
+    tank_temperature_key: str | None = None
     # only create DPS entities for DPS present in the first status reply
     only_present_dps: bool = False
     default_protocol: str | None = None

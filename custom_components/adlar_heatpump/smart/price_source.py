@@ -11,13 +11,21 @@ Supported attribute formats (checked in this order; the first that yields prices
    ``{"start": datetime|iso, "end": ..., "value": float}`` (hourly or 15-minute).
 2. ENTSO-e (HACS ``entsoe``): ``prices_today`` / ``prices_tomorrow`` or ``prices`` = lists of
    ``{"time": iso, "price": float}``.
-3. Tibber-like / generic: ``today`` / ``tomorrow`` or ``prices`` / ``data`` / ``forecast`` =
-   lists of objects with a start key (``start``, ``startsAt``, ``starts_at``, ``start_time``,
-   ``time``, ``from``, ``datetime``) and a value key (``value``, ``price``, ``total``,
-   ``price_per_kwh``, ``electricity_price``).
+3. Tibber-like / generic: ``today`` / ``tomorrow`` or ``prices`` / ``data`` / ``forecast`` /
+   ``rates`` = lists of objects with a start key (``start``, ``startsAt``, ``starts_at``,
+   ``start_time``, ``time``, ``from``, ``datetime``) and a value key (``value``, ``price``,
+   ``total``, ``price_per_kwh``, ``electricity_price``, ``value_inc_vat``).
 4. Plain lists of numbers in ``today`` / ``tomorrow`` (Nord Pool style): spread evenly over the
    local day (24 values = hourly, 96 = 15 minutes, 48 = 30 minutes).
 5. Fallback: the entity state as the current hour's price.
+
+Octopus Energy (BottlecapDave): the selected ``octopus_energy_electricity_*`` entity (current
+rate sensor or a day-rates event) is mapped to its ``event.<base>_current_day_rates`` and
+``event.<base>_next_day_rates`` siblings, whose ``rates`` attribute lists 30-minute slots
+``{start, end, value_inc_vat}`` in GBP/kWh (the event state is a timestamp, never a price). The
+Home Assistant glue resolves the siblings (:mod:`.sources`) and passes their attributes as
+``rate_attributes``; the selected entity's state is only used for the current hour. Export and
+gas entities are rejected (:func:`rejected_price_entity`).
 
 Sub-hourly prices are averaged per clock hour. Prices are converted to EUR/kWh-like units per kWh:
 a ``unit_of_measurement`` (or ``unit``) containing ``MWh`` is divided by 1000, and a unit that
@@ -37,8 +45,53 @@ _LOGGER = logging.getLogger(__name__)
 HOUR_MS = 3_600_000
 
 START_KEYS = ("start", "startsAt", "starts_at", "start_time", "time", "from", "datetime")
-VALUE_KEYS = ("value", "price", "total", "price_per_kwh", "electricity_price")
-GENERIC_LIST_KEYS = ("prices", "data", "forecast")
+VALUE_KEYS = ("value", "price", "total", "price_per_kwh", "electricity_price", "value_inc_vat")
+GENERIC_LIST_KEYS = ("prices", "data", "forecast", "rates")
+
+OCTOPUS_ELECTRICITY_PREFIX = "octopus_energy_electricity_"
+OCTOPUS_GAS_PREFIX = "octopus_energy_gas_"
+OCTOPUS_SUFFIXES = (
+    "_current_rate",
+    "_next_rate",
+    "_previous_rate",
+    "_current_day_rates",
+    "_next_day_rates",
+    "_previous_day_rates",
+)
+REJECT_EXPORT = "export"
+REJECT_GAS = "gas"
+
+
+def _object_id(entity_id: str) -> str:
+    return entity_id.split(".", 1)[-1]
+
+
+def octopus_base(entity_id: str) -> str | None:
+    """``octopus_energy_electricity_{serial}_{mpan}`` of an Octopus rate entity, else None."""
+    object_id = _object_id(entity_id)
+    if not object_id.startswith(OCTOPUS_ELECTRICITY_PREFIX):
+        return None
+    for suffix in OCTOPUS_SUFFIXES:
+        if object_id.endswith(suffix):
+            return object_id.removesuffix(suffix)
+    return None
+
+
+def octopus_rate_entity_ids(base: str) -> tuple[str, str]:
+    """Entity ids of the current-day and next-day rates events of an Octopus meter."""
+    return f"event.{base}_current_day_rates", f"event.{base}_next_day_rates"
+
+
+def rejected_price_entity(entity_id: str, attributes: Mapping[str, Any]) -> str | None:
+    """``"export"`` / ``"gas"`` for entities that cannot be an import electricity price."""
+    object_id = _object_id(entity_id)
+    if object_id.startswith(OCTOPUS_GAS_PREFIX):
+        return REJECT_GAS
+    if attributes.get("is_export") is True or (
+        object_id.startswith("octopus_energy") and "_export_" in object_id
+    ):
+        return REJECT_EXPORT
+    return None
 
 
 def _number(value: Any) -> float | None:
@@ -153,22 +206,50 @@ def extract_price_points(
     return []
 
 
+def _hour_floor(moment: datetime) -> datetime:
+    hour_ms = math.floor(moment.timestamp() * 1000 / HOUR_MS) * HOUR_MS
+    return datetime.fromtimestamp(hour_ms / 1000, tz=UTC)
+
+
+def hourly_prices(
+    points: Iterable[tuple[datetime, float]], divisor: float = 1.0
+) -> dict[datetime, float]:
+    """Average points per clock hour, keyed by the UTC hour start (past hours included)."""
+    buckets: dict[datetime, list[float]] = {}
+    for start, value in points:
+        buckets.setdefault(_hour_floor(start), []).append(value / divisor)
+    return {hour: round(sum(values) / len(values), 6) for hour, values in sorted(buckets.items())}
+
+
 def build_hour_offsets(
     points: Iterable[tuple[datetime, float]], now: datetime, divisor: float = 1.0
 ) -> dict[str, float]:
     """Average points per clock hour and key them by hour offset from the current hour."""
-    current_hour_ms = math.floor(now.timestamp() * 1000 / HOUR_MS) * HOUR_MS
-    buckets: dict[int, list[float]] = {}
-    for start, value in points:
-        hour_ms = math.floor(start.timestamp() * 1000 / HOUR_MS) * HOUR_MS
-        offset = int((hour_ms - current_hour_ms) // HOUR_MS)
-        if offset < 0:
-            continue
-        buckets.setdefault(offset, []).append(value / divisor)
+    current = _hour_floor(now)
     return {
-        str(offset): round(sum(values) / len(values), 6)
-        for offset, values in sorted(buckets.items())
+        str(int((hour - current) // timedelta(hours=1))): price
+        for hour, price in hourly_prices(points, divisor).items()
+        if hour >= current
     }
+
+
+def collect_price_points(
+    attributes: Mapping[str, Any],
+    now: datetime,
+    tz: tzinfo,
+    rate_attributes: Iterable[Mapping[str, Any]] = (),
+) -> list[tuple[datetime, float]]:
+    """Points of the Octopus rate entities, else of the selected entity's attributes."""
+    points: list[tuple[datetime, float]] = []
+    for attrs in rate_attributes:
+        rates = attrs.get("rates")
+        if isinstance(rates, list):
+            points.extend(_from_dict_list(rates, tz))
+    return points or extract_price_points(attributes, now, tz)
+
+
+def _divisor(attributes: Mapping[str, Any]) -> float:
+    return unit_divisor(attributes.get("unit_of_measurement") or attributes.get("unit"))
 
 
 def prices_from_state(
@@ -176,15 +257,32 @@ def prices_from_state(
     attributes: Mapping[str, Any],
     now: datetime,
     tz: tzinfo,
+    rate_attributes: Iterable[Mapping[str, Any]] = (),
 ) -> dict[str, float] | None:
     """Hour-offset price object from an entity state + attributes (None when no price)."""
-    unit = attributes.get("unit_of_measurement") or attributes.get("unit")
-    divisor = unit_divisor(unit)
-    offsets = build_hour_offsets(extract_price_points(attributes, now, tz), now, divisor)
+    divisor = _divisor(attributes)
+    points = collect_price_points(attributes, now, tz, rate_attributes)
+    offsets = build_hour_offsets(points, now, divisor)
     current = _number(state_value)
     if "0" not in offsets and current is not None:
         offsets = {"0": round(current / divisor, 6), **offsets}
     return offsets or None
+
+
+def hourly_prices_from_state(
+    state_value: Any,
+    attributes: Mapping[str, Any],
+    now: datetime,
+    tz: tzinfo,
+    rate_attributes: Iterable[Mapping[str, Any]] = (),
+) -> dict[datetime, float]:
+    """Hourly prices keyed by UTC hour start, including the hours of today that ended."""
+    divisor = _divisor(attributes)
+    prices = hourly_prices(collect_price_points(attributes, now, tz, rate_attributes), divisor)
+    current = _number(state_value)
+    if current is not None:
+        prices.setdefault(_hour_floor(now), round(current / divisor, 6))
+    return prices
 
 
 def parse_price_payload(payload: Any) -> dict[str, float]:

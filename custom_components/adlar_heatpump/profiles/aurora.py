@@ -433,5 +433,6 @@ AURORA = Profile(
         mode=MODE_MODEL,
     ),
     firmware_key="firmware",
+    tank_temperature_key="tank_temperature",
     signature_dps=frozenset({2, 21}),
 )

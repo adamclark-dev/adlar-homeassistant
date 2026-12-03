@@ -14,6 +14,9 @@ Korkuttum/tuya_heat_pump models/f18e1s.py. Notes:
 * Probes 106-108 report -1000 when not connected (decoded as unavailable).
 * Only DPS present in the first status reply get entities (``only_present_dps``).
 * DPS 159/160 are per-15-minute energy deltas, accumulated by the coordinator.
+* DPS 155 is the controller's error *log* (last fault), not a live problem state: live
+  problems are the compressor protection states of DPS 114 (Fjord Pro Technical Manual,
+  chapter 15).
 """
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
@@ -31,6 +34,10 @@ def _enum(*raw_values: str) -> tuple[EnumOption, ...]:
 
 
 WORK_MODE_OPTIONS = _enum("Eco", "Auto", "Boost")  # "NA" decodes as unknown (None)
+
+# DPS 114 values in which the compressor stopped to protect itself (live problem)
+COMPRESSOR_PROTECTION_STATES = ("lp", "hp", "temp")
+FAULT_NONE = "ERR_NONE"
 
 FAULT_CODES = (
     "ERR_NONE",
@@ -85,7 +92,7 @@ def _number(
     )
 
 
-def _switch(dp: int, key: str, *, config: bool = True) -> DpsDef:
+def _switch(dp: int, key: str, *, config: bool = True, enabled: bool = True) -> DpsDef:
     return DpsDef(
         dp=dp,
         key=key,
@@ -93,12 +100,19 @@ def _switch(dp: int, key: str, *, config: bool = True) -> DpsDef:
         platform="switch",
         writable=True,
         entity_category="config" if config else None,
+        enabled_default=enabled,
     )
 
 
 def _enum_sensor(
-    dp: int, key: str, options: tuple[EnumOption, ...], *, diagnostic: bool = False
+    dp: int,
+    key: str,
+    options: tuple[EnumOption, ...],
+    *,
+    diagnostic: bool = False,
+    translation_key: str | None = None,
 ) -> DpsDef:
+    # diagnostic enums are hidden by default
     return DpsDef(
         dp=dp,
         key=key,
@@ -108,6 +122,8 @@ def _enum_sensor(
         options=options,
         unknown_option="unknown",
         entity_category="diagnostic" if diagnostic else None,
+        enabled_default=not diagnostic,
+        translation_key=translation_key,
     )
 
 
@@ -149,7 +165,16 @@ FJORD_DPS: tuple[DpsDef, ...] = (
     _switch(111, "heat_pump_enabled"),
     _switch(112, "electric_heater_enabled"),
     _switch(126, "vacation", config=False),
-    _switch(129, "disinfection"),
+    # raw disinfection switch (hidden; the start_disinfection button is the user control)
+    _switch(129, "disinfection", enabled=False),
+    DpsDef(
+        dp=129,
+        key="start_disinfection",
+        kind="bool",
+        platform="button",
+        writable=True,
+        press_value=True,
+    ),
     # binary sensors
     DpsDef(dp=113, key="pv_input", kind="bool", platform="binary_sensor"),
     DpsDef(
@@ -167,16 +192,17 @@ FJORD_DPS: tuple[DpsDef, ...] = (
         kind="enum",
         platform="binary_sensor",
         device_class=BinarySensorDeviceClass.RUNNING,
-        # "ma" is reported while the electric heater is heating (observed on a real unit).
-        on_values=("active", "ma"),
+        # "ma" is reported while the electric heater is heating (observed on a real unit);
+        # "tc" / "ta" are the backup modes (long heat pump run / tank too cold).
+        on_values=("active", "ma", "tc", "ta"),
     ),
     DpsDef(
-        dp=155,
+        dp=114,
         key="fault_active",
         kind="enum",
         platform="binary_sensor",
         device_class=BinarySensorDeviceClass.PROBLEM,
-        off_values=("ERR_NONE", ""),
+        on_values=COMPRESSOR_PROTECTION_STATES,
     ),
     # enum sensors
     _enum_sensor(
@@ -194,16 +220,16 @@ FJORD_DPS: tuple[DpsDef, ...] = (
         _enum("disabled", "enabled", "timer", "active", "error"),
         diagnostic=True,
     ),
-    _enum_sensor(155, "fault", _enum(*FAULT_CODES)),
+    _enum_sensor(155, "fault", _enum(*FAULT_CODES), translation_key="last_fault"),
     _enum_sensor(156, "heat_pump_state", _enum("disabled", "enable", "active"), diagnostic=True),
     _enum_sensor(157, "cp_state", _enum("disabled", "enabled", "active", "none"), diagnostic=True),
     _enum_sensor(
         165, "fan_state", _enum("disabled", "enabled", "loading", "active"), diagnostic=True
     ),
     # numbers (config)
-    _number(117, "compressor_differential", 2, 20),
+    _number(117, "compressor_differential", 2, 20, enabled=False),
     _number(118, "heater_setpoint", 1, 75),
-    _number(119, "heater_differential", 2, 20),
+    _number(119, "heater_differential", 2, 20, enabled=False),
     _number(120, "pv_compressor_setpoint", 1, 63, enabled=False),
     _number(121, "pv_compressor_differential", 2, 20, enabled=False),
     _number(122, "pv_heater_setpoint", 1, 75, enabled=False),
@@ -227,8 +253,8 @@ _WATER_HEATER = WaterHeaterDef(
 )
 
 _INTERVAL_ENERGY = (
-    IntervalEnergyDef(dp=159, key="heater_energy", scale=3),
-    IntervalEnergyDef(dp=160, key="compressor_energy", scale=3),
+    IntervalEnergyDef(dp=159, key="heater_energy", scale=3, power_key="heater_power"),
+    IntervalEnergyDef(dp=160, key="compressor_energy", scale=3, power_key="compressor_power"),
 )
 
 FJORD_PRO = Profile(
@@ -240,6 +266,8 @@ FJORD_PRO = Profile(
     water_heater=_WATER_HEATER,
     interval_energy=_INTERVAL_ENERGY,
     energy_total_key="energy_total",
+    power_total_key="total_power",
+    tank_temperature_key="water_temperature",
     signature_dps=frozenset({116, 155}),
     only_present_dps=True,
     default_protocol="3.5",
@@ -254,6 +282,8 @@ FJORD = Profile(
     water_heater=_WATER_HEATER,
     interval_energy=_INTERVAL_ENERGY,
     energy_total_key="energy_total",
+    power_total_key="total_power",
+    tank_temperature_key="water_temperature",
     signature_dps=frozenset({116, 155}),
     only_present_dps=True,
     default_protocol="3.5",

@@ -6,6 +6,9 @@ the unit the core expects (°C, W, L/min, km/h, W/m²), validated with the range
 flow-card handlers and handed to the manager with a receive timestamp (epoch ms). Like the
 TS ``external_*_timestamp`` store values the timestamp drives the 1 h TTL; a value that is
 re-reported unchanged (``last_reported``) keeps its source fresh.
+
+An Octopus Energy price entity also tracks its day-rates event siblings (see
+:mod:`.price_source`), so the next-day rates published in the afternoon are picked up.
 """
 
 from __future__ import annotations
@@ -56,6 +59,7 @@ from .const import (
     VALUE_KINDS,
     source_option,
 )
+from .price_source import octopus_base, octopus_rate_entity_ids
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -141,6 +145,41 @@ def read_state(hass: HomeAssistant, kind: str, state: State | None) -> float | N
         return None
 
 
+def octopus_rate_states(hass: HomeAssistant, price_entity: str) -> list[State]:
+    """Day-rates event states of an Octopus price entity (empty for other providers).
+
+    By name first (``event.<base>_current_day_rates`` / ``_next_day_rates``); when those do
+    not exist (renamed entities), every event entity with the same ``mpan`` and
+    ``serial_number`` attributes as the selected entity.
+    """
+    base = octopus_base(price_entity)
+    if base is None:
+        return []
+    states = [
+        state
+        for entity_id in octopus_rate_entity_ids(base)
+        if (state := hass.states.get(entity_id)) is not None
+    ]
+    if states:
+        return states
+    selected = hass.states.get(price_entity)
+    if selected is None:
+        return []
+    mpan = selected.attributes.get("mpan")
+    serial = selected.attributes.get("serial_number")
+    if not mpan or not serial:
+        return []
+    return [
+        state
+        for state in hass.states.async_all("event")
+        if state.entity_id != price_entity
+        and state.attributes.get("mpan") == mpan
+        and state.attributes.get("serial_number") == serial
+        and state.attributes.get("is_export") is not True
+        and isinstance(state.attributes.get("rates"), list)
+    ]
+
+
 def reported_ms(state: State) -> float:
     """When a state was last reported (epoch ms)."""
     reported = getattr(state, "last_reported", None) or state.last_updated
@@ -181,6 +220,8 @@ class SourceBinder:
         self._on_price = on_price
         self._unsub: CALLBACK_TYPE | None = None
         self.last: dict[str, SourceValue] = {}
+        self.price_rate_entities: list[str] = []
+        """Extra entities (Octopus day-rates events) that update the price entity's prices."""
 
     @property
     def price_entity(self) -> str | None:
@@ -196,8 +237,14 @@ class SourceBinder:
         """Subscribe and push the current states."""
         if not self.entities:
             return
+        if (price := self.price_entity) is not None and (base := octopus_base(price)):
+            rate_ids = {*octopus_rate_entity_ids(base)}
+            rate_ids.update(state.entity_id for state in octopus_rate_states(self.hass, price))
+            self.price_rate_entities = sorted(rate_ids - {price})
         self._unsub = async_track_state_change_event(
-            self.hass, list(set(self.entities.values())), self._handle_event
+            self.hass,
+            list({*self.entities.values(), *self.price_rate_entities}),
+            self._handle_event,
         )
         for kind, entity_id in self.entities.items():
             self._process(kind, self.hass.states.get(entity_id), initial=True)
@@ -213,6 +260,9 @@ class SourceBinder:
     def _handle_event(self, event: Event[EventStateChangedData]) -> None:
         entity_id = event.data["entity_id"]
         new_state = event.data["new_state"]
+        if entity_id in self.price_rate_entities and (price := self.price_entity) is not None:
+            self._process(SOURCE_PRICE, self.hass.states.get(price), initial=False)
+            return
         for kind, configured in self.entities.items():
             if configured == entity_id:
                 self._process(kind, new_state, initial=False)

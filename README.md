@@ -1,4 +1,4 @@
-# Adlar Heat Pump (Tuya local) for Home Assistant
+# Adlar Heat Pump for Home Assistant
 
 [![Marketplace: custom repository](https://img.shields.io/badge/Marketplace-custom%20repository-41BDF5.svg)](https://hacs.xyz/docs/marketplace/)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
@@ -41,7 +41,7 @@ public catalog yet, so add it as a custom repository or install it manually.
 2. Add `https://github.com/adamclark-dev/adlar-homeassistant` as a custom repository with type
    **Integration**. Adding custom repositories requires linking a GitHub account to the
    Marketplace.
-3. Install **Adlar Heat Pump (Tuya local)** and restart Home Assistant.
+3. Install **Adlar Heat Pump** and restart Home Assistant.
 4. Go to **Settings → Devices & services → Add integration** and search for *Adlar*.
 
 ### Manual
@@ -119,7 +119,7 @@ is tested before the entry is created. Host, local key and model can later be ch
 ## Options
 
 **Settings → Devices & services → Adlar Heat Pump → Configure** groups the options in sections
-(the Fjord models only show connection, sources and energy):
+(the Fjord models only show connection, sources, energy prices, energy tracking and hot water):
 
 | Section | What it does |
 | --- | --- |
@@ -130,11 +130,12 @@ is tested before the entry is created. Host, local key and model can later be ch
 | Building model | Learning of thermal mass, heat loss, solar and internal gains; building profile, emitter type, buffer volume. |
 | Building insights | Insight generation and minimum confidence. |
 | Weather forecast | Open-Meteo forecast for pre-heating/delay advice (location defaults to your HA home). |
-| Energy prices | Price-aware control, price calculation (market or all-in with supplier fee, tax, VAT), price thresholds, pre-heat offset, daily cost threshold, block/trend horizons. |
+| Energy prices | Price-aware control, price calculation (market or all-in with supplier fee, tax, VAT), price thresholds, pre-heat offset, daily cost threshold, block/trend horizons, and the number of cheap hours per day (one block or separate hours). |
 | COP optimization | Minimum acceptable and target COP, strategy. |
 | Wind correction | Extra heating demand with wind (needs the wind source). |
 | Solar radiation | PV size and efficiency to estimate radiation from solar power. |
 | Energy tracking | Daily consumption threshold and power thresholds for events. |
+| Hot water estimate | Tank volume, cold water temperature, shower temperature, flow and duration for the hot water estimate. |
 
 Source values older than one hour are ignored (indoor temperature restored after a restart stays
 valid for four hours).
@@ -165,13 +166,65 @@ Fjord Pro / Fjord I/II:
 - **Water heater** — on/off, operation modes Eco/Auto/Boost, target temperature (10–63 °C),
   away mode = vacation.
 - **Sensors** — water temperature, probes 2–4, compressor/heater/disinfection/fan/pump states,
-  fault, electric heater and compressor energy (per 15 min and accumulated totals for the Energy
-  dashboard).
-- **Binary sensors** — PV input, compressor running, electric heater running, fault.
-- **Electric heater state** — Disabled, Enabled, Start delay, Running, Heating (the unit's `MA`
-  code). `TC` and `TA` are still shown as raw codes because their meaning is not known yet.
+  last fault, electric heater and compressor energy (per 15 min and accumulated totals for the
+  Energy dashboard), last disinfection.
+- **Power** — *Heater power*, *Compressor power* and *Total power (15-min average)*: the energy
+  of the latest 15-minute interval the unit reported, as watts (kWh × 4000). They drop to 0 W
+  when no new interval arrived for 20 minutes. The total power is also the *Measured power* of the
+  smart features when no external power meter is set, and the energy cost is counted per
+  15-minute interval at the price of that interval.
+- **Binary sensors** — PV input, compressor running, electric heater running, fault (on while the
+  compressor stopped on low pressure, high pressure or a sensor fault).
+- **States** — compressor: Disabled, Standby, Start delay, Running, Stopped: low pressure,
+  Stopped: high pressure, Stopped: sensor fault, Paused: low outside temperature, Defrosting.
+  Electric heater: Disabled, Standby, Start delay, Running, Heating, Heating (backup: long heat
+  pump run), Heating (backup: tank too cold); the electric heater running sensor is on while it
+  heats in any of these modes. Disinfection: Disabled, Scheduled, Running.
+- **Last fault** — the controller's error log (DPS 155) with readable names (e.g. "Low pressure
+  protection"). It shows the last logged fault, not necessarily a current one.
 - **Switches** — heat pump enabled, electric heater enabled, vacation, disinfection.
+- **Button** — *Start disinfection*. This heats the tank to a high temperature (legionella
+  protection): the water at the taps can be very hot for a while.
 - **Numbers** — differentials, electric heater setpoint, PV setpoints, vacation days.
+
+New Fjord installations hide entities that are rarely needed: the differentials, the PV setpoints
+and differentials, probes 2–4, the auxiliary, heat pump, circulation pump and fan states, and the
+raw disinfection switch. Enable them under the device's entities when you need them. Entities of
+an existing installation keep their current enabled state.
+
+Both models:
+
+- **Hot water estimate** — *Hot water available* (litres at shower temperature), *Showers
+  available* and *Hot water energy stored* (kWh above the cold water temperature). This is a
+  conservative estimate that assumes a fully mixed tank; a stratified tank usually holds more
+  usable water. The assumptions (tank volume, cold water, shower temperature, flow and duration)
+  are options and are shown as attributes.
+- **Cheap hours** — binary sensor (when an electricity price entity is set), see below.
+
+## Cheap hours and the hot water blueprint
+
+The **Cheap hours** binary sensor is on during the N cheapest hours of the current local day
+(default 3, set in the energy prices options), using the prices known for that day. With *Cheap
+hours in one block* it picks the cheapest block of N consecutive hours instead. Ties go to the
+earliest hour. Its attributes list `cheap_hours_today`, `cheap_hours_tomorrow` (once tomorrow's
+prices are known) and `next_cheap_start`.
+
+[![Open your Home Assistant instance and show the blueprint import dialog with a specific blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/create-link/?redirect=blueprint_import&blueprint_url=https%3A%2F%2Fraw.githubusercontent.com%2Fadamclark-dev%2Fadlar-homeassistant%2Fmain%2Fblueprints%2Fautomation%2Fadlar_heatpump%2Fcheap_hours_hot_water.yaml)
+
+The blueprint [`cheap_hours_hot_water.yaml`](blueprints/automation/adlar_heatpump/cheap_hours_hot_water.yaml)
+switches the water heater to another operation mode (default *boost*) when the cheap hours start,
+optionally with a higher target temperature, and back (default *eco*) when they end.
+
+## Repairs
+
+The integration raises repair issues under **Settings → System → Repairs**:
+
+- **Electric heater only** (Fjord, warning): the unit has been on with the electric heater enabled
+  and the heat pump disabled for 30 minutes. The fix enables the heat pump (about 3× cheaper);
+  low outside temperature mode is still handled by the unit itself. You can also ignore it.
+- **Compressor stopped** (Fjord, error): the compressor stopped on low pressure, high pressure or
+  a sensor fault, with possible causes. It disappears when the compressor runs again.
+- **Heat pump fault** (Aurora, error): while the unit reports a fault code.
 
 ## Adaptive control and the "Apply adaptive setpoint" switch
 
@@ -194,6 +247,10 @@ Discrete events are fired on the HA event bus as `adlar_heatpump_event` with `de
 `power_threshold_exceeded`, `daily_consumption_threshold`, `total_consumption_milestone`,
 `learning_milestone_reached`, `building_insight_detected`, `building_profile_mismatch`,
 `pre_heat_recommendation`, `performance_report_ready`.
+
+`fault_detected` carries `fault_code` and `fault_description` on the Aurora. On the Fjord it carries
+`code` and `message` when a new fault is logged (DPS 155), and additionally `source: compressor`
+when the compressor stops to protect itself (`code` = `lp`, `hp` or `temp`).
 
 Example automation:
 
@@ -252,14 +309,24 @@ The price source entity is read from its state and attributes. Supported, in thi
 
 1. **Nord Pool** (custom integration): `raw_today` / `raw_tomorrow` lists of `{start, end, value}`.
 2. **ENTSO-e** (custom integration): `prices_today` / `prices_tomorrow` or `prices` lists of `{time, price}`.
-3. **Tibber-like / generic**: `today` / `tomorrow` or `prices` / `data` / `forecast` lists of
-   objects with a start key (`start`, `startsAt`, `starts_at`, `start_time`, `time`, `from`,
-   `datetime`) and a value key (`value`, `price`, `total`, `price_per_kwh`, `electricity_price`).
+3. **Tibber-like / generic**: `today` / `tomorrow` or `prices` / `data` / `forecast` / `rates`
+   lists of objects with a start key (`start`, `startsAt`, `starts_at`, `start_time`, `time`,
+   `from`, `datetime`) and a value key (`value`, `price`, `total`, `price_per_kwh`,
+   `electricity_price`, `value_inc_vat`).
 4. Plain number lists in `today` / `tomorrow` (24, 48 or 96 values per day).
 5. Fallback: the entity state as the current hour's price.
 
-Quarter-hour prices are averaged per hour. Units containing `MWh` are divided by 1000, cent units
-(`c`, `ct`, `¢`) by 100.
+Quarter-hour and half-hour prices are averaged per hour. Units containing `MWh` are divided by
+1000, cent units (`c`, `ct`, `¢`) by 100.
+
+**Octopus Energy** (BottlecapDave's integration): select the electricity *current rate* sensor
+(`sensor.octopus_energy_electricity_<serial>_<mpan>_current_rate`). The integration reads the
+30-minute rates of today and tomorrow from the matching
+`event.octopus_energy_electricity_<serial>_<mpan>_current_day_rates` and `…_next_day_rates`
+entities (or, if you renamed them, the event entities with the same MPAN and meter serial number)
+and picks up tomorrow's rates as soon as Octopus publishes them in the afternoon. Octopus rates
+are final prices in GBP/kWh including VAT, so the price calculation mode and the VAT, supplier
+fee and tax options are not applied to them. Export and gas entities are rejected.
 
 ## Dashboard
 

@@ -1,4 +1,4 @@
-"""The Adlar Heat Pump (Tuya local) integration."""
+"""The Adlar Heat Pump integration."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from .coordinator import AdlarCoordinator
+from .problems import ProblemMonitor
 from .profiles import Profile, get_profile
 from .smart import async_remove_smart_store, async_setup_smart
 from .tuya_client import TuyaLocalClient
@@ -48,6 +49,7 @@ class AdlarRuntimeData:
     register a provider per platform before the platforms are set up; each platform's
     ``async_setup_entry`` adds ``provider(entry)`` entities next to the device entities.
     ``smart`` is the smart-features manager (``smart.manager.SmartManager``) or None.
+    ``problems`` raises the repair issues and fault events (``problems.ProblemMonitor``).
     """
 
     coordinator: AdlarCoordinator
@@ -55,6 +57,7 @@ class AdlarRuntimeData:
     profile: Profile
     entity_providers: dict[Platform, list[EntityProvider]] = field(default_factory=dict)
     smart: Any = None
+    problems: ProblemMonitor | None = None
 
     @callback
     def register_entity_provider(self, platform: Platform, provider: EntityProvider) -> None:
@@ -113,6 +116,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdlarConfigEntry) -> boo
         raise
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    problems = ProblemMonitor(hass, entry, coordinator)
+    await problems.async_start()
+    entry.runtime_data.problems = problems
+    entry.async_on_unload(problems.async_stop)
     return True
 
 

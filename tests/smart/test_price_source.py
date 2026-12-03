@@ -9,8 +9,12 @@ import pytest
 
 from custom_components.adlar_heatpump.smart.price_source import (
     build_hour_offsets,
+    hourly_prices_from_state,
+    octopus_base,
+    octopus_rate_entity_ids,
     parse_price_payload,
     prices_from_state,
+    rejected_price_entity,
     unit_divisor,
 )
 
@@ -119,3 +123,90 @@ def test_parse_price_payload() -> None:
         parse_price_payload("{nope")
     with pytest.raises(ValueError):
         parse_price_payload(5)
+
+
+# ------------------------------------------------------------------ Octopus Energy
+
+LONDON = ZoneInfo("Europe/London")
+OCTOPUS_NOW = datetime(2026, 12, 3, 10, 40, tzinfo=UTC)  # 10:40 GMT
+BASE = "octopus_energy_electricity_21l1234567_1900001234567"
+
+
+def _rates(day: int, values: list[float], *, iso: bool = False) -> list[dict]:
+    """30-minute Octopus slots from local midnight."""
+    start = datetime(2026, 12, day, tzinfo=LONDON)
+    slots = []
+    for index, value in enumerate(values):
+        slot_start = start + timedelta(minutes=30 * index)
+        slot_end = slot_start + timedelta(minutes=30)
+        slots.append(
+            {
+                "start": slot_start.isoformat() if iso else slot_start,
+                "end": slot_end.isoformat() if iso else slot_end,
+                "value_inc_vat": value,
+                "is_capped": False,
+            }
+        )
+    return slots
+
+
+def test_octopus_entity_ids() -> None:
+    """Known suffixes are stripped; other entities are not Octopus rate entities."""
+    assert octopus_base(f"sensor.{BASE}_current_rate") == BASE
+    assert octopus_base(f"event.{BASE}_next_day_rates") == BASE
+    assert octopus_base("sensor.octopus_energy_gas_x_y_current_rate") is None
+    assert octopus_base("sensor.electricity_price") is None
+    assert octopus_rate_entity_ids(BASE) == (
+        f"event.{BASE}_current_day_rates",
+        f"event.{BASE}_next_day_rates",
+    )
+
+
+def test_octopus_export_and_gas_rejected() -> None:
+    """Export (id or attribute) and gas entities cannot be an import price."""
+    export = "sensor.octopus_energy_electricity_21l1234567_1900009999999_export_current_rate"
+    assert rejected_price_entity(export, {}) == "export"
+    assert rejected_price_entity(f"sensor.{BASE}_current_rate", {"is_export": True}) == "export"
+    assert rejected_price_entity("sensor.octopus_energy_gas_x_y_current_rate", {}) == "gas"
+    assert rejected_price_entity(f"sensor.{BASE}_current_rate", {"is_export": False}) is None
+    assert rejected_price_entity("sensor.grid_export_price", {}) is None
+
+
+@pytest.mark.parametrize("iso", [False, True])
+def test_octopus_current_and_next_day_half_hours(iso: bool) -> None:
+    """Half hours are averaged per hour; today and tomorrow are merged; ended hours dropped."""
+    today = [0.20, 0.30] * 24  # each hour averages 0.25
+    today[20:22] = [0.10, 0.12]  # 10:00 and 10:30 -> 0.11
+    tomorrow = [-0.02, 0.0] + [0.15] * 46  # negative prices are valid
+    rate_attributes = [
+        {"rates": _rates(3, today, iso=iso)},
+        {"rates": _rates(4, tomorrow, iso=iso)},
+    ]
+    prices = prices_from_state(
+        "0.10", {"unit_of_measurement": "GBP/kWh"}, OCTOPUS_NOW, LONDON, rate_attributes
+    )
+    assert prices is not None
+    assert prices["0"] == pytest.approx(0.11)  # current hour from the rates, not the state
+    assert prices["1"] == pytest.approx(0.25)
+    assert prices["14"] == pytest.approx(-0.01)  # 00:00 tomorrow
+    assert prices["15"] == pytest.approx(0.15)
+    assert "-1" not in prices
+    assert len(prices) == 14 + 24
+
+    # the hourly map keeps today's ended hours (for the cheap hours of today)
+    hourly = hourly_prices_from_state(None, {}, OCTOPUS_NOW, LONDON, rate_attributes)
+    assert hourly[datetime(2026, 12, 3, 0, tzinfo=UTC)] == pytest.approx(0.25)
+    assert len(hourly) == 48
+
+
+def test_octopus_current_rate_state_fallback() -> None:
+    """Without rate events the current rate sensor's state is the current price."""
+    prices = prices_from_state("0.2451", {"unit_of_measurement": "GBP/kWh"}, OCTOPUS_NOW, LONDON)
+    assert prices == {"0": 0.2451}
+
+
+def test_own_rates_attribute() -> None:
+    """A selected entity with its own rates attribute (e.g. a day-rates event) is read."""
+    attrs = {"rates": _rates(3, [0.2] * 48, iso=True)}
+    prices = prices_from_state(None, attrs, OCTOPUS_NOW, LONDON)
+    assert prices is not None and prices["0"] == pytest.approx(0.2) and len(prices) == 14

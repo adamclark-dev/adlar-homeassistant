@@ -204,7 +204,7 @@
               "wind_speed_entity": "Optionele windsnelheid voor windcorrectie; m/s en andere eenheden worden omgerekend naar km/h.",
               "solar_power_entity": "Optionele PV-opbrengst, omgerekend naar zonnestraling met de grootte van de zonnepanelen.",
               "solar_radiation_entity": "Optionele sensor voor globale straling voor het gebouwmodel.",
-              "electricity_price_entity": "Day-ahead-prijssensor (Nord Pool, ENTSO-e, Tibber-stijl of algemene prijslijstattributen); anders wordt alleen de status gebruikt als huidige prijs."
+              "electricity_price_entity": "Day-ahead-prijssensor (Nord Pool, ENTSO-e, Octopus Energy, Tibber-stijl of algemene prijslijstattributen); anders wordt alleen de status gebruikt als huidige prijs. Kies voor Octopus Energy de sensor met het huidige elektriciteitstarief: de tarieven van vandaag en morgen worden uit de bijbehorende dagtarief-events gelezen."
             }
           },
           "cop": {
@@ -333,7 +333,9 @@
               "daily_cost_threshold": "Waarschuwingsdrempel dagelijkse kosten",
               "adaptive_price_block_hours": "Prijsblokgrootte",
               "adaptive_price_warning_hours": "Waarschuwingstijd duur blok",
-              "adaptive_price_trend_hours": "Analysevenster prijstrend"
+              "adaptive_price_trend_hours": "Analysevenster prijstrend",
+              "cheap_hours_per_day": "Goedkope uren per dag",
+              "cheap_hours_contiguous": "Goedkope uren in één blok"
             },
             "data_description": {
               "price_optimizer_enabled": "Optimaliseer de verwarming op basis van day-ahead-energieprijzen uit de bronentiteit voor de stroomprijs (of de actie set_energy_prices). Verwarmt voor bij lage prijzen, vermindert bij hoge prijzen. Vereist een dynamisch energiecontract.",
@@ -350,7 +352,9 @@
               "daily_cost_threshold": "Activeer het event daily_cost_threshold wanneer de dagelijkse energiekosten dit bedrag overschrijden (in je valuta).",
               "adaptive_price_block_hours": "Grootte van de goedkoopste/duurste blokken voor de day-ahead-planning (event cheapest_block_started, sensor goedkoopste blok). Standaard: 4 uur.",
               "adaptive_price_warning_hours": "Activeer het event expensive_block_approaching zoveel uur voordat een duur blok begint. Standaard: 2 uur.",
-              "adaptive_price_trend_hours": "Aantal toekomstige uren dat wordt geanalyseerd voor het event price_trend_changed (stijgend/dalend/stabiel). Standaard: 6 uur."
+              "adaptive_price_trend_hours": "Aantal toekomstige uren dat wordt geanalyseerd voor het event price_trend_changed (stijgend/dalend/stabiel). Standaard: 6 uur.",
+              "cheap_hours_per_day": "Aantal goedkoopste uren per dag voor de binaire sensor goedkope uren.",
+              "cheap_hours_contiguous": "Kies het goedkoopste blok opeenvolgende uren in plaats van de goedkoopste losse uren."
             }
           },
           "cop_optimizer": {
@@ -400,10 +404,32 @@
               "daily_consumption_threshold_kwh": "Activeer het event daily_consumption_threshold eenmaal per dag wanneer het gemeten verbruik deze waarde overschrijdt (kWh).",
               "power_thresholds": "Kommagescheiden vermogenswaarden in W, bijv. 1500, 3000. Het event power_threshold_exceeded wordt eenmaal geactiveerd wanneer het gemeten vermogen boven een drempel stijgt (5% hysterese, 5 minuten afkoeltijd)."
             }
+          },
+          "hot_water": {
+            "name": "Schatting warm water",
+            "description": "Een voorzichtige schatting van het bruikbare warme water, uitgaande van een volledig gemengde tank.",
+            "data": {
+              "tank_volume_l": "Tankinhoud",
+              "cold_water_temp": "Temperatuur koud water",
+              "shower_temp": "Douchetemperatuur",
+              "shower_flow_lpm": "Debiet douche",
+              "shower_minutes": "Duur douchebeurt"
+            },
+            "data_description": {
+              "tank_volume_l": "Inhoud van de warmwatertank.",
+              "cold_water_temp": "Temperatuur van het binnenkomende leidingwater.",
+              "shower_temp": "Gemengde temperatuur bij de douchekop.",
+              "shower_flow_lpm": "Debiet van de douchekop.",
+              "shower_minutes": "Duur van één douchebeurt."
+            }
           }
         },
         "description": "Verbinding en slimme functies. Secties die niet voor dit model gelden, zijn verborgen."
       }
+    },
+    "error": {
+      "price_entity_export": "Dit is een Octopus Energy-entiteit voor teruglevering (export). Kies het importtarief voor elektriciteit.",
+      "price_entity_gas": "Dit is een Octopus Energy-entiteit voor gas. Kies het elektriciteitstarief."
     }
   },
   "selector": {
@@ -529,6 +555,9 @@
       },
       "heater_running": {
         "name": "Elektrisch element"
+      },
+      "cheap_hours": {
+        "name": "Goedkope uren"
       }
     },
     "climate": {
@@ -657,36 +686,42 @@
           "communication_error": "Communicatiefout",
           "eev_valve_fault": "Storing EEV-klep",
           "system_pressure_abnormal": "Systeemdruk afwijkend",
-          "unknown": "Onbekende storing",
-          "err_none": "Geen storing",
-          "err_01_s1": "ERR_01_S1",
-          "err_02_s2": "ERR_02_S2",
-          "err_03_s3": "ERR_03_S3",
-          "err_04_s4": "ERR_04_S4",
-          "err_05_s5": "ERR_05_S5",
-          "err_06_s6": "ERR_06_S6",
-          "err_11_s1": "ERR_11_S1",
-          "err_12_s2": "ERR_12_S2",
-          "err_13_s3": "ERR_13_S3",
-          "err_14_s4": "ERR_14_S4",
-          "err_15_s5": "ERR_15_S5",
-          "err_16_s6": "ERR_16_S6",
-          "err_20_ta": "ERR_20_TA",
-          "err_21_df": "ERR_21_DF",
-          "err_22_lt": "ERR_22_LT",
-          "err_23_lp": "ERR_23_LP",
-          "err_24_hp": "ERR_24_HP",
-          "err_25_fs": "ERR_25_FS",
-          "err_30_flux": "ERR_30_FLUX",
-          "err_31_tempb": "ERR_31_TEMPB",
-          "err_40_lat": "ERR_40_LAT",
-          "err_41_def": "ERR_41_DEF",
-          "err_42_pv": "ERR_42_PV"
+          "unknown": "Onbekende storing"
         },
         "state_attributes": {
           "code": {
             "name": "Foutcode"
           }
+        }
+      },
+      "last_fault": {
+        "name": "Laatste storing",
+        "state": {
+          "err_none": "Geen storing",
+          "err_01_s1": "Tanksensor losgekoppeld",
+          "err_02_s2": "Luchtsensor losgekoppeld",
+          "err_03_s3": "Verdampersensor losgekoppeld",
+          "err_04_s4": "Zonnesensor losgekoppeld",
+          "err_05_s5": "Storing sensor 5",
+          "err_06_s6": "Storing sensor 6",
+          "err_11_s1": "Kortsluiting tanksensor",
+          "err_12_s2": "Kortsluiting luchtsensor",
+          "err_13_s3": "Kortsluiting verdampersensor",
+          "err_14_s4": "Kortsluiting zonnesensor",
+          "err_15_s5": "Storing sensor 5",
+          "err_16_s6": "Storing sensor 6",
+          "err_20_ta": "Tankwater te heet",
+          "err_21_df": "Te veel ontdooicycli",
+          "err_22_lt": "Tankwater onder 0 °C",
+          "err_23_lp": "Lagedrukbeveiliging",
+          "err_24_hp": "Hogedrukbeveiliging",
+          "err_25_fs": "Beveiliging stromingsschakelaar zonne-energie",
+          "err_30_flux": "Waterstroomstoring",
+          "err_31_tempb": "Storing 31 (TEMPB)",
+          "err_40_lat": "Modus lage buitentemperatuur",
+          "err_41_def": "Ontdooien",
+          "err_42_pv": "Zonne-PV-modus",
+          "unknown": "Onbekende storing"
         }
       },
       "eev_steps": {
@@ -785,13 +820,13 @@
         "name": "Compressorstatus",
         "state": {
           "disabled": "Uitgeschakeld",
-          "enabled": "Ingeschakeld",
+          "enabled": "Stand-by",
           "timer": "Startvertraging",
           "active": "In bedrijf",
-          "lp": "Lagedruk",
-          "hp": "Hogedruk",
-          "temp": "Temperatuurlimiet",
-          "lat": "LAT",
+          "lp": "Gestopt: lage druk",
+          "hp": "Gestopt: hoge druk",
+          "temp": "Gestopt: sensorstoring",
+          "lat": "Gepauzeerd: lage buitentemperatuur",
           "df": "Ontdooien",
           "unknown": "Onbekend"
         }
@@ -800,12 +835,12 @@
         "name": "Status elektrisch element",
         "state": {
           "disabled": "Uitgeschakeld",
-          "enabled": "Ingeschakeld",
+          "enabled": "Stand-by",
           "timer": "Startvertraging",
           "active": "In bedrijf",
-          "tc": "TC",
           "ma": "Verwarmt",
-          "ta": "TA",
+          "tc": "Verwarmt (back-up: lange warmtepompcyclus)",
+          "ta": "Verwarmt (back-up: tank te koud)",
           "unknown": "Onbekend"
         }
       },
@@ -813,7 +848,7 @@
         "name": "Desinfectiestatus",
         "state": {
           "disabled": "Uitgeschakeld",
-          "enabled": "Ingeschakeld",
+          "enabled": "Gepland",
           "active": "In bedrijf",
           "unknown": "Onbekend"
         }
@@ -822,10 +857,10 @@
         "name": "Status hulpbron",
         "state": {
           "disabled": "Uitgeschakeld",
-          "enabled": "Ingeschakeld",
+          "enabled": "Stand-by",
           "timer": "Startvertraging",
           "active": "In bedrijf",
-          "error": "Fout",
+          "error": "Storing",
           "unknown": "Onbekend"
         }
       },
@@ -834,7 +869,7 @@
         "state": {
           "disabled": "Uitgeschakeld",
           "enable": "Ingeschakeld",
-          "active": "In bedrijf",
+          "active": "Actief",
           "unknown": "Onbekend"
         }
       },
@@ -843,16 +878,16 @@
         "state": {
           "disabled": "Uitgeschakeld",
           "enabled": "Ingeschakeld",
-          "active": "In bedrijf",
-          "none": "Geen",
+          "active": "Actief",
+          "none": "Niet aanwezig",
           "unknown": "Onbekend"
         }
       },
       "fan_state": {
         "name": "Status ventilator",
         "state": {
-          "disabled": "Uitgeschakeld",
-          "enabled": "Ingeschakeld",
+          "disabled": "Uit",
+          "enabled": "Stand-by",
           "loading": "Opstarten",
           "active": "In bedrijf",
           "unknown": "Onbekend"
@@ -1026,6 +1061,27 @@
       },
       "defrost_minutes_24h": {
         "name": "Ontdooitijd (24 u)"
+      },
+      "heater_power": {
+        "name": "Vermogen elektrisch element (15-min. gemiddelde)"
+      },
+      "compressor_power": {
+        "name": "Vermogen compressor (15-min. gemiddelde)"
+      },
+      "total_power": {
+        "name": "Totaal vermogen (15-min. gemiddelde)"
+      },
+      "hot_water_available": {
+        "name": "Beschikbaar warm water"
+      },
+      "showers_available": {
+        "name": "Beschikbare douchebeurten"
+      },
+      "hot_water_energy_stored": {
+        "name": "Opgeslagen energie warm water"
+      },
+      "last_disinfection": {
+        "name": "Laatste desinfectie"
       }
     },
     "switch": {
@@ -1077,6 +1133,9 @@
       },
       "reset_external_energy_daily": {
         "name": "Externe energie vandaag resetten"
+      },
+      "start_disinfection": {
+        "name": "Desinfectie starten"
       }
     }
   },
@@ -1140,6 +1199,37 @@
     "invalid_key_or_version": {
       "title": "Kan gegevens van {name} niet ontsleutelen",
       "description": "De warmtepomp op {host} antwoordt, maar de gegevens kunnen niet worden ontsleuteld met de geconfigureerde lokale sleutel en protocolversie {version}. De lokale sleutel verandert wanneer het apparaat opnieuw wordt gekoppeld in de Tuya / Smart Life-app. Open de integratie, kies **Opnieuw configureren** en log in met Smart Life / Tuya Smart om de huidige lokale sleutel op te halen, of voer hem (en de protocolversie) handmatig in."
+    },
+    "electric_only_heating": {
+      "title": "{name} verwarmt water alleen met het elektrische element",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Warmtepomp van {name} inschakelen",
+            "description": "{name} verwarmt al minstens 30 minuten water met alleen het elektrische element, omdat de warmtepomp (compressor) is uitgeschakeld.\n\nDe warmtepomp verwarmt water ongeveer 3 keer goedkoper dan het elektrische element. De modus voor lage buitentemperatuur (LAT) regelt het toestel zelf, ook als de warmtepomp is ingeschakeld: onder de grens schakelt het automatisch over op het elektrische element.\n\nBevestig om de warmtepomp in te schakelen. Het elektrische element blijft ingeschakeld, zodat het kan bijspringen als dat nodig is."
+          }
+        },
+        "abort": {
+          "device_unavailable": "De warmtepomp is niet verbonden. Probeer het opnieuw als hij online is.",
+          "not_confirmed": "De warmtepomp heeft niet binnen 10 seconden bevestigd dat de warmtepomp is ingeschakeld. Controleer het toestel en probeer het opnieuw."
+        }
+      }
+    },
+    "compressor_protection_lp": {
+      "title": "{name}: compressor gestopt door lagedrukbeveiliging",
+      "description": "De compressor van {name} is gestopt om zichzelf te beschermen (lage druk). Mogelijke oorzaken: zeer koude lucht, te weinig koudemiddel of een losse connector van de drukschakelaar.\n\nDeze melding verdwijnt zodra de compressor de beveiligingsstatus verlaat."
+    },
+    "compressor_protection_hp": {
+      "title": "{name}: compressor gestopt door hogedrukbeveiliging",
+      "description": "De compressor van {name} is gestopt om zichzelf te beschermen (hoge druk). Mogelijke oorzaken: verstopt expansieventiel of filter, of een losse connector van de drukschakelaar.\n\nDeze melding verdwijnt zodra de compressor de beveiligingsstatus verlaat."
+    },
+    "compressor_protection_temp": {
+      "title": "{name}: compressor gestopt door een sensorstoring",
+      "description": "De compressor van {name} is gestopt om zichzelf te beschermen (sensorstoring). Een temperatuursensor meldt een afwijkende waarde. Controleer de sensoren en connectoren of neem contact op met je installateur.\n\nDeze melding verdwijnt zodra de compressor de beveiligingsstatus verlaat."
+    },
+    "device_fault": {
+      "title": "{name} meldt een storing",
+      "description": "{name} meldt storingscode {code}: {fault}.\n\nDeze melding verdwijnt zodra de warmtepomp de storing niet meer meldt. Blijft de storing bestaan, controleer dan het toestel of neem contact op met je installateur."
     }
   },
   "services": {

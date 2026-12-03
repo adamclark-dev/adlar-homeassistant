@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.components.button import ButtonEntity
 from homeassistant.components.number import NumberDeviceClass, NumberEntity, NumberMode
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
@@ -403,6 +404,28 @@ class SmartSensor(SmartEntity, SensorEntity):
         return (self.native_value, repr(self.extra_state_attributes))
 
 
+class CheapHoursBinarySensor(SmartEntity, BinarySensorEntity):
+    """On during the N cheapest hours of the local day (price entity configured)."""
+
+    def __init__(self, manager: SmartManager) -> None:
+        """Initialise."""
+        super().__init__(manager, "cheap_hours")
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether the current hour is one of today's cheap hours."""
+        value = self.manager.values.get("cheap_hours")
+        return None if value is None else bool(value)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Selected hours of today / tomorrow and the next start."""
+        return self.manager.attrs.get("cheap_hours")
+
+    def _snapshot(self) -> Any:
+        return (self.is_on, repr(self.extra_state_attributes))
+
+
 class DesiredIndoorNumber(SmartEntity, NumberEntity):
     """Desired indoor temperature for adaptive control (Homey target_temperature.indoor)."""
 
@@ -500,6 +523,10 @@ def _sensors(manager: SmartManager) -> list[Entity]:
     return [SmartSensor(manager, defn) for defn in SENSORS if defn.group in groups]
 
 
+def _binary_sensors(manager: SmartManager) -> list[Entity]:
+    return [CheapHoursBinarySensor(manager)] if manager.sources.price_entity else []
+
+
 def _numbers(manager: SmartManager) -> list[Entity]:
     return [DesiredIndoorNumber(manager)] if manager.full else []
 
@@ -534,6 +561,7 @@ def entity_providers(
     """(platform, provider) pairs to register on the runtime data."""
     return (
         (Platform.SENSOR, lambda _entry: _sensors(manager)),
+        (Platform.BINARY_SENSOR, lambda _entry: _binary_sensors(manager)),
         (Platform.NUMBER, lambda _entry: _numbers(manager)),
         (Platform.SWITCH, lambda _entry: _switches(manager)),
         (Platform.BUTTON, lambda _entry: _buttons(manager)),
