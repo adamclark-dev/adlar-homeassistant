@@ -10,6 +10,7 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 import pytest
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.adlar_heatpump.const import (
     CONF_DEVICE_ID,
@@ -44,9 +45,27 @@ def _user_input(model: str = "aurora", protocol: str = "auto") -> dict:
 
 async def _start(hass: HomeAssistant) -> str:
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
-    assert result["type"] is FlowResultType.FORM
+    assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "user"
+    assert result["menu_options"] == ["cloud", "manual"]
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "manual"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "manual"
     return result["flow_id"]
+
+
+async def _start_reconfigure(hass: HomeAssistant, entry: MockConfigEntry) -> dict:
+    result = await entry.start_reconfigure_flow(hass)
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "reconfigure"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "reconfigure_manual"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure_manual"
+    return result
 
 
 async def test_user_flow_aurora_auto(hass: HomeAssistant, aurora_fake: FakeTuya) -> None:
@@ -145,9 +164,7 @@ async def test_reconfigure(hass: HomeAssistant, aurora_fake: FakeTuya) -> None:
     """Reconfigure updates host and protocol after a connection test."""
     entry = make_entry()
     entry.add_to_hass(hass)
-    result = await entry.start_reconfigure_flow(hass)
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "reconfigure"
+    result = await _start_reconfigure(hass, entry)
 
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
@@ -170,7 +187,7 @@ async def test_reconfigure_error(hass: HomeAssistant, aurora_fake: FakeTuya) -> 
     entry = make_entry()
     entry.add_to_hass(hass)
     aurora_fake.accepted_versions = set()
-    result = await entry.start_reconfigure_flow(hass)
+    result = await _start_reconfigure(hass, entry)
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {

@@ -3,6 +3,14 @@
     "step": {
       "user": {
         "title": "Verbind je Adlar-warmtepomp",
+        "description": "Hoe wil je de verbindingsgegevens invoeren?",
+        "menu_options": {
+          "cloud": "Inloggen met Smart Life / Tuya Smart (aanbevolen)",
+          "manual": "Apparaat-ID en lokale sleutel handmatig invoeren"
+        }
+      },
+      "manual": {
+        "title": "Verbind je Adlar-warmtepomp",
         "description": "Voer de lokale Tuya-verbindingsgegevens in. De verbinding wordt getest voordat de warmtepomp wordt toegevoegd.",
         "data": {
           "host": "Host",
@@ -12,7 +20,58 @@
         },
         "data_description": {
           "host": "IP-adres van de warmtepomp in je lokale netwerk (een vast DHCP-adres wordt aanbevolen).",
-          "device_id": "Tuya-apparaat-ID (uit het Tuya IoT-platform of de tinytuya-wizard).",
+          "device_id": "Tuya-apparaat-ID (zie de README: Getting the Device ID and Local key).",
+          "local_key": "Tuya lokale sleutel van het apparaat.",
+          "model": "Model van de warmtepomp."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Geavanceerd",
+            "data": {
+              "protocol_version": "Protocolversie"
+            },
+            "data_description": {
+              "protocol_version": "Tuya lokale protocolversie. Auto probeert eerst de gebruikelijke versie van het model, daarna 3.3, 3.4 en 3.5."
+            }
+          }
+        }
+      },
+      "cloud": {
+        "title": "Inloggen met Smart Life / Tuya Smart",
+        "description": "De apparaat-ID en lokale sleutel van je warmtepomp worden eenmalig uit je Smart Life- of Tuya Smart-account gelezen. De login wordt alleen tijdens de installatie gebruikt: daarna wordt de warmtepomp lokaal bestuurd en wordt er geen cloudlogin opgeslagen.\n\nAlleen Smart Life- en Tuya Smart-accounts werken. Staat je warmtepomp in een merk-app, koppel hem dan eerst in Smart Life of voer de gegevens handmatig in.",
+        "data": {
+          "user_code": "Gebruikerscode"
+        },
+        "data_description": {
+          "user_code": "In de Smart Life / Tuya Smart-app: Ik → Instellingen (tandwiel) → Account en beveiliging → Gebruikerscode."
+        }
+      },
+      "scan": {
+        "title": "Scan de QR-code",
+        "description": "1. Open de Smart Life- of Tuya Smart-app op je telefoon.\n2. Tik op **+** (rechtsboven) → **Scannen** en scan deze QR-code.\n3. Bevestig de login in de app.\n4. Druk op **Verzenden**.",
+        "data": {
+          "qr_code": "QR-code"
+        }
+      },
+      "pick_device": {
+        "title": "Kies je warmtepomp",
+        "description": "Apparaten in je account. Apparaten zonder lokale sleutel en subapparaten van hubs worden niet getoond.",
+        "data": {
+          "device": "Apparaat"
+        }
+      },
+      "confirm": {
+        "title": "Controleer de verbindingsgegevens",
+        "description": "De apparaat-ID en lokale sleutel van **{name}** zijn ingevuld vanuit je account, het IP-adres via een scan van je lokale netwerk. Is de host leeg, dan is de warmtepomp niet op dit netwerk gevonden (bijvoorbeeld een ander VLAN, of Home Assistant in een container zonder hostnetwerk): vul dan het IP-adres in. Kies het model en verzend; de verbinding wordt getest voordat de warmtepomp wordt toegevoegd.",
+        "data": {
+          "host": "Host",
+          "device_id": "Apparaat-ID",
+          "local_key": "Lokale sleutel",
+          "model": "Model"
+        },
+        "data_description": {
+          "host": "IP-adres van de warmtepomp in je lokale netwerk (een vast DHCP-adres wordt aanbevolen).",
+          "device_id": "Tuya-apparaat-ID, ingevuld vanuit je account.",
           "local_key": "Tuya lokale sleutel van het apparaat.",
           "model": "Model van de warmtepomp."
         },
@@ -29,6 +88,14 @@
         }
       },
       "reconfigure": {
+        "title": "Verbinding met de warmtepomp opnieuw configureren",
+        "description": "Hoe wil je de verbindingsgegevens bijwerken?",
+        "menu_options": {
+          "cloud": "Inloggen met Smart Life / Tuya Smart om de huidige lokale sleutel op te halen",
+          "reconfigure_manual": "Verbindingsgegevens handmatig invoeren"
+        }
+      },
+      "reconfigure_manual": {
         "title": "Verbinding met de warmtepomp opnieuw configureren",
         "description": "Werk de verbindingsgegevens bij. De verbinding wordt getest voordat ze wordt opgeslagen.",
         "data": {
@@ -52,18 +119,54 @@
             }
           }
         }
+      },
+      "reconfigure_confirm": {
+        "title": "Controleer de verbindingsgegevens",
+        "description": "De lokale sleutel van **{name}** is uit je account gelezen en het IP-adres via een scan van je lokale netwerk (het ingestelde adres blijft staan als de warmtepomp niet is gevonden). De verbinding wordt getest voordat ze wordt opgeslagen.",
+        "data": {
+          "host": "Host",
+          "local_key": "Lokale sleutel",
+          "model": "Model"
+        },
+        "data_description": {
+          "host": "IP-adres van de warmtepomp in je lokale netwerk (een vast DHCP-adres wordt aanbevolen).",
+          "local_key": "Tuya lokale sleutel van het apparaat.",
+          "model": "Model van de warmtepomp."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Geavanceerd",
+            "data": {
+              "protocol_version": "Protocolversie"
+            },
+            "data_description": {
+              "protocol_version": "Tuya lokale protocolversie. Auto probeert eerst de gebruikelijke versie van het model, daarna 3.3, 3.4 en 3.5."
+            }
+          }
+        }
       }
+    },
+    "progress": {
+      "discover": "Je lokale netwerk wordt doorzocht naar {name}. Dit duurt maximaal 20 seconden."
     },
     "error": {
       "cannot_connect": "Kan geen verbinding maken met het apparaat. Controleer het IP-adres en of geen andere app een lokale verbinding openhoudt.",
       "invalid_key": "Het apparaat antwoordde, maar het antwoord kon niet worden ontsleuteld. Controleer de lokale sleutel en de protocolversie.",
       "model_mismatch": "Het apparaat meldt niet de datapunten van het gekozen model.",
-      "unknown": "Onverwachte fout"
+      "unknown": "Onverwachte fout",
+      "cannot_get_qr": "Kon geen QR-code ophalen: {msg}. Controleer de gebruikerscode.",
+      "login_failed": "De login is niet bevestigd ({msg}). Scan de nieuwe QR-code, bevestig de login in de app en druk opnieuw op Verzenden.",
+      "white_label_app": "Dit account hoort bij een Tuya-merk-app, die deze login niet ondersteunt. Koppel de warmtepomp in de Smart Life-app, of sluit dit venster en kies handmatig invoeren."
     },
     "abort": {
       "already_configured": "Deze warmtepomp is al geconfigureerd.",
       "reconfigure_successful": "De verbinding is bijgewerkt.",
-      "unique_id_mismatch": "Dit is een ander apparaat dan het geconfigureerde."
+      "unique_id_mismatch": "Dit is een ander apparaat dan het geconfigureerde.",
+      "already_in_progress": "De installatie van deze warmtepomp is al bezig.",
+      "cannot_get_qr": "Kon geen nieuwe QR-code ophalen: {msg}",
+      "cannot_list_devices": "Kon de apparaten van je account niet lezen: {msg}. Probeer het opnieuw, of voer de gegevens handmatig in.",
+      "no_devices": "Er zijn geen apparaten met een lokale sleutel in je account gevonden. Koppel de warmtepomp in de Smart Life / Tuya Smart-app, of voer de gegevens handmatig in.",
+      "unknown": "Onverwachte fout"
     }
   },
   "options": {
@@ -395,6 +498,12 @@
         "wind_speed": "Windsnelheid (km/h)",
         "solar_power": "Vermogen zonnepanelen (W)",
         "solar_radiation": "Zonnestraling (W/m²)"
+      }
+    },
+    "cloud_device_state": {
+      "options": {
+        "online": "online",
+        "offline": "offline"
       }
     }
   },
@@ -1030,7 +1139,7 @@
   "issues": {
     "invalid_key_or_version": {
       "title": "Kan gegevens van {name} niet ontsleutelen",
-      "description": "De warmtepomp op {host} antwoordt, maar de gegevens kunnen niet worden ontsleuteld met de geconfigureerde lokale sleutel en protocolversie {version}. De lokale sleutel verandert wanneer het apparaat opnieuw wordt gekoppeld in de Tuya / Smart Life-app. Open de integratie, kies **Opnieuw configureren** en voer de huidige lokale sleutel (en protocolversie) in."
+      "description": "De warmtepomp op {host} antwoordt, maar de gegevens kunnen niet worden ontsleuteld met de geconfigureerde lokale sleutel en protocolversie {version}. De lokale sleutel verandert wanneer het apparaat opnieuw wordt gekoppeld in de Tuya / Smart Life-app. Open de integratie, kies **Opnieuw configureren** en log in met Smart Life / Tuya Smart om de huidige lokale sleutel op te halen, of voer hem (en de protocolversie) handmatig in."
     }
   },
   "services": {

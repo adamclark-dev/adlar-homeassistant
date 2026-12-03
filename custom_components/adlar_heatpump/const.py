@@ -18,6 +18,9 @@ CONF_MODEL: Final = "model"
 SECTION_ADVANCED: Final = "advanced"
 SECTION_CONNECTION: Final = "connection"
 CONF_HEARTBEAT_INTERVAL: Final = "heartbeat_interval"
+# Smart Life / Tuya Smart sign-in (config flow only, never stored in an entry)
+CONF_USER_CODE: Final = "user_code"
+CONF_CLOUD_DEVICE: Final = "device"
 
 PROTOCOL_AUTO: Final = "auto"
 PROTOCOL_VERSIONS: Final = ("3.3", "3.4", "3.5")
@@ -40,6 +43,7 @@ RECONNECT_MAX_DELAY: Final = 300.0  # seconds
 COMMAND_TIMEOUT: Final = 5.0  # socket timeout for status/set/heartbeat
 RECEIVE_TIMEOUT: Final = 2.0  # socket timeout for a single receive() poll
 PROBE_TIMEOUT: Final = 20.0  # overall timeout for one config-flow probe
+LAN_DISCOVERY_TIMEOUT: Final = 25.0  # tinytuya broadcast scan (SCANTIME 18 s) plus margin
 KEY_ERROR_ISSUE_THRESHOLD: Final = 3  # consecutive decrypt/version failures -> repair issue
 
 ISSUE_INVALID_KEY: Final = "invalid_key_or_version"

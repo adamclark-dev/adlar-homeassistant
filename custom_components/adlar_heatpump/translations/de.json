@@ -3,6 +3,14 @@
     "step": {
       "user": {
         "title": "Adlar-Wärmepumpe verbinden",
+        "description": "Wie möchtest du die Verbindungsdaten eingeben?",
+        "menu_options": {
+          "cloud": "Mit Smart Life / Tuya Smart anmelden (empfohlen)",
+          "manual": "Geräte-ID und lokalen Schlüssel manuell eingeben"
+        }
+      },
+      "manual": {
+        "title": "Adlar-Wärmepumpe verbinden",
         "description": "Gib die lokalen Tuya-Verbindungsdaten ein. Die Verbindung wird getestet, bevor die Wärmepumpe hinzugefügt wird.",
         "data": {
           "host": "Host",
@@ -12,7 +20,58 @@
         },
         "data_description": {
           "host": "IP-Adresse der Wärmepumpe in deinem lokalen Netzwerk (eine feste DHCP-Zuweisung wird empfohlen).",
-          "device_id": "Tuya-Geräte-ID (aus der Tuya IoT Platform oder dem tinytuya-Assistenten).",
+          "device_id": "Tuya-Geräte-ID (siehe README: Getting the Device ID and Local key).",
+          "local_key": "Lokaler Tuya-Schlüssel des Geräts.",
+          "model": "Wärmepumpenmodell."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Erweitert",
+            "data": {
+              "protocol_version": "Protokollversion"
+            },
+            "data_description": {
+              "protocol_version": "Lokale Tuya-Protokollversion. Auto probiert zuerst die übliche Version des Modells, danach 3.3, 3.4 und 3.5."
+            }
+          }
+        }
+      },
+      "cloud": {
+        "title": "Mit Smart Life / Tuya Smart anmelden",
+        "description": "Geräte-ID und lokaler Schlüssel deiner Wärmepumpe werden einmalig aus deinem Smart Life- oder Tuya Smart-Konto gelesen. Die Anmeldung wird nur bei der Einrichtung verwendet: Danach wird die Wärmepumpe lokal gesteuert und es wird keine Cloud-Anmeldung gespeichert.\n\nNur Smart Life- und Tuya Smart-Konten funktionieren. Ist deine Wärmepumpe in einer Marken-App, kopple sie zuerst in Smart Life oder gib die Daten manuell ein.",
+        "data": {
+          "user_code": "Benutzercode"
+        },
+        "data_description": {
+          "user_code": "In der Smart Life / Tuya Smart-App: Ich → Einstellungen (Zahnrad) → Konto und Sicherheit → Benutzercode."
+        }
+      },
+      "scan": {
+        "title": "QR-Code scannen",
+        "description": "1. Öffne die Smart Life- oder Tuya Smart-App auf deinem Telefon.\n2. Tippe auf **+** (oben rechts) → **Scannen** und scanne diesen QR-Code.\n3. Bestätige die Anmeldung in der App.\n4. Drücke **Absenden**.",
+        "data": {
+          "qr_code": "QR-Code"
+        }
+      },
+      "pick_device": {
+        "title": "Wähle deine Wärmepumpe",
+        "description": "Geräte in deinem Konto. Geräte ohne lokalen Schlüssel und Sub-Geräte von Hubs werden nicht angezeigt.",
+        "data": {
+          "device": "Gerät"
+        }
+      },
+      "confirm": {
+        "title": "Verbindungsdaten prüfen",
+        "description": "Geräte-ID und lokaler Schlüssel von **{name}** wurden aus deinem Konto übernommen, die IP-Adresse aus einem Scan deines lokalen Netzwerks. Ist der Host leer, wurde die Wärmepumpe in diesem Netzwerk nicht gefunden (zum Beispiel ein anderes VLAN oder Home Assistant in einem Container ohne Host-Netzwerk): Gib dann ihre IP-Adresse ein. Wähle das Modell und sende ab; die Verbindung wird getestet, bevor die Wärmepumpe hinzugefügt wird.",
+        "data": {
+          "host": "Host",
+          "device_id": "Geräte-ID",
+          "local_key": "Lokaler Schlüssel",
+          "model": "Modell"
+        },
+        "data_description": {
+          "host": "IP-Adresse der Wärmepumpe in deinem lokalen Netzwerk (eine feste DHCP-Zuweisung wird empfohlen).",
+          "device_id": "Tuya-Geräte-ID, aus deinem Konto übernommen.",
           "local_key": "Lokaler Tuya-Schlüssel des Geräts.",
           "model": "Wärmepumpenmodell."
         },
@@ -29,6 +88,14 @@
         }
       },
       "reconfigure": {
+        "title": "Verbindung der Wärmepumpe neu konfigurieren",
+        "description": "Wie möchtest du die Verbindungsdaten aktualisieren?",
+        "menu_options": {
+          "cloud": "Mit Smart Life / Tuya Smart anmelden, um den aktuellen lokalen Schlüssel zu lesen",
+          "reconfigure_manual": "Verbindungsdaten manuell eingeben"
+        }
+      },
+      "reconfigure_manual": {
         "title": "Verbindung der Wärmepumpe neu konfigurieren",
         "description": "Aktualisiere die Verbindungsdaten. Die Verbindung wird vor dem Speichern getestet.",
         "data": {
@@ -52,18 +119,54 @@
             }
           }
         }
+      },
+      "reconfigure_confirm": {
+        "title": "Verbindungsdaten prüfen",
+        "description": "Der lokale Schlüssel von **{name}** wurde aus deinem Konto gelesen und die IP-Adresse aus einem Scan deines lokalen Netzwerks (die eingerichtete Adresse bleibt erhalten, wenn die Wärmepumpe nicht gefunden wurde). Die Verbindung wird vor dem Speichern getestet.",
+        "data": {
+          "host": "Host",
+          "local_key": "Lokaler Schlüssel",
+          "model": "Modell"
+        },
+        "data_description": {
+          "host": "IP-Adresse der Wärmepumpe in deinem lokalen Netzwerk (eine feste DHCP-Zuweisung wird empfohlen).",
+          "local_key": "Lokaler Tuya-Schlüssel des Geräts.",
+          "model": "Wärmepumpenmodell."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Erweitert",
+            "data": {
+              "protocol_version": "Protokollversion"
+            },
+            "data_description": {
+              "protocol_version": "Lokale Tuya-Protokollversion. Auto probiert zuerst die übliche Version des Modells, danach 3.3, 3.4 und 3.5."
+            }
+          }
+        }
       }
+    },
+    "progress": {
+      "discover": "Dein lokales Netzwerk wird nach {name} durchsucht. Das dauert bis zu 20 Sekunden."
     },
     "error": {
       "cannot_connect": "Verbindung zum Gerät nicht möglich. Prüfe die IP-Adresse und ob keine andere App eine lokale Verbindung offen hält.",
       "invalid_key": "Das Gerät hat geantwortet, aber die Antwort konnte nicht entschlüsselt werden. Prüfe den lokalen Schlüssel und die Protokollversion.",
       "model_mismatch": "Das Gerät meldet nicht die Datenpunkte des ausgewählten Modells.",
-      "unknown": "Unerwarteter Fehler"
+      "unknown": "Unerwarteter Fehler",
+      "cannot_get_qr": "QR-Code konnte nicht abgerufen werden: {msg}. Prüfe den Benutzercode.",
+      "login_failed": "Die Anmeldung wurde nicht bestätigt ({msg}). Scanne den neuen QR-Code, bestätige die Anmeldung in der App und drücke erneut auf Absenden.",
+      "white_label_app": "Dieses Konto gehört zu einer Tuya-Marken-App, die diese Anmeldung nicht unterstützt. Kopple die Wärmepumpe in der Smart Life-App oder schließe diesen Dialog und wähle die manuelle Eingabe."
     },
     "abort": {
       "already_configured": "Diese Wärmepumpe ist bereits eingerichtet.",
       "reconfigure_successful": "Die Verbindung wurde aktualisiert.",
-      "unique_id_mismatch": "Dies ist ein anderes Gerät als das eingerichtete."
+      "unique_id_mismatch": "Dies ist ein anderes Gerät als das eingerichtete.",
+      "already_in_progress": "Die Einrichtung dieser Wärmepumpe läuft bereits.",
+      "cannot_get_qr": "Neuer QR-Code konnte nicht abgerufen werden: {msg}",
+      "cannot_list_devices": "Die Geräte deines Kontos konnten nicht gelesen werden: {msg}. Versuche es erneut oder gib die Daten manuell ein.",
+      "no_devices": "In deinem Konto wurden keine Geräte mit lokalem Schlüssel gefunden. Kopple die Wärmepumpe in der Smart Life / Tuya Smart-App oder gib die Daten manuell ein.",
+      "unknown": "Unerwarteter Fehler"
     }
   },
   "options": {
@@ -395,6 +498,12 @@
         "wind_speed": "Windgeschwindigkeit (km/h)",
         "solar_power": "Leistung der Solaranlage (W)",
         "solar_radiation": "Sonnenstrahlung (W/m²)"
+      }
+    },
+    "cloud_device_state": {
+      "options": {
+        "online": "online",
+        "offline": "offline"
       }
     }
   },
@@ -1030,7 +1139,7 @@
   "issues": {
     "invalid_key_or_version": {
       "title": "Daten von {name} können nicht entschlüsselt werden",
-      "description": "Die Wärmepumpe unter {host} antwortet, aber ihre Daten können mit dem eingerichteten lokalen Schlüssel und der Protokollversion {version} nicht entschlüsselt werden. Der lokale Schlüssel ändert sich, wenn das Gerät in der Tuya- / Smart Life-App neu gekoppelt wird. Öffne die Integration, wähle **Neu konfigurieren** und gib den aktuellen lokalen Schlüssel (und die Protokollversion) ein."
+      "description": "Die Wärmepumpe unter {host} antwortet, aber ihre Daten können mit dem eingerichteten lokalen Schlüssel und der Protokollversion {version} nicht entschlüsselt werden. Der lokale Schlüssel ändert sich, wenn das Gerät in der Tuya- / Smart Life-App neu gekoppelt wird. Öffne die Integration, wähle **Neu konfigurieren** und melde dich mit Smart Life / Tuya Smart an, um den aktuellen lokalen Schlüssel zu lesen, oder gib ihn (und die Protokollversion) manuell ein."
     }
   },
   "services": {

@@ -4,11 +4,23 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- Sign in with Smart Life / Tuya Smart during setup: scan a QR code, pick the heat pump and the
+  device ID, local key and IP address are filled in for you. Reconfigure offers the same sign-in
+  to fetch a new local key.
+
+### Changed
+
+- Installation instructions now describe the Home Assistant Marketplace.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
 
-- First release as a native Home Assistant integration (HACS custom repository), ported from the
+- First release as a native Home Assistant integration (Marketplace custom repository), ported from the
   Homey app *Adlar Castra Heatpump* v3.13.4.
 - Local Tuya connection (protocol 3.3, 3.4, 3.5 or auto-detect) with push updates, heartbeat,
   periodic full refresh and automatic reconnect.

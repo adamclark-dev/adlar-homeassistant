@@ -3,6 +3,14 @@
     "step": {
       "user": {
         "title": "Connect your Adlar heat pump",
+        "description": "How do you want to enter the connection details?",
+        "menu_options": {
+          "cloud": "Sign in with Smart Life / Tuya Smart (recommended)",
+          "manual": "Enter device ID and local key manually"
+        }
+      },
+      "manual": {
+        "title": "Connect your Adlar heat pump",
         "description": "Enter the local Tuya connection details. The connection is tested before the heat pump is added.",
         "data": {
           "host": "Host",
@@ -12,7 +20,58 @@
         },
         "data_description": {
           "host": "IP address of the heat pump on your local network (a fixed DHCP lease is recommended).",
-          "device_id": "Tuya device ID (from the Tuya IoT platform or tinytuya wizard).",
+          "device_id": "Tuya device ID (see the README: Getting the Device ID and Local key).",
+          "local_key": "Tuya local key of the device.",
+          "model": "Heat pump model."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Advanced",
+            "data": {
+              "protocol_version": "Protocol version"
+            },
+            "data_description": {
+              "protocol_version": "Tuya local protocol version. Auto tries the model's usual version first, then 3.3, 3.4 and 3.5."
+            }
+          }
+        }
+      },
+      "cloud": {
+        "title": "Sign in with Smart Life / Tuya Smart",
+        "description": "The device ID and local key of your heat pump are read once from your Smart Life or Tuya Smart account. The sign-in is only used during setup: the heat pump is then controlled locally and no cloud login is stored.\n\nOnly Smart Life and Tuya Smart accounts work. If your heat pump is in a branded app, pair it in Smart Life first or enter the details manually.",
+        "data": {
+          "user_code": "User code"
+        },
+        "data_description": {
+          "user_code": "In the Smart Life / Tuya Smart app: Me → Settings (gear icon) → Account and Security → User Code."
+        }
+      },
+      "scan": {
+        "title": "Scan the QR code",
+        "description": "1. Open the Smart Life or Tuya Smart app on your phone.\n2. Tap **+** (top right) → **Scan** and scan this QR code.\n3. Confirm the login in the app.\n4. Press **Submit**.",
+        "data": {
+          "qr_code": "QR code"
+        }
+      },
+      "pick_device": {
+        "title": "Choose your heat pump",
+        "description": "Devices in your account. Devices without a local key and hub sub-devices are not listed.",
+        "data": {
+          "device": "Device"
+        }
+      },
+      "confirm": {
+        "title": "Check the connection details",
+        "description": "The device ID and local key of **{name}** were filled in from your account, the IP address from a scan of your local network. If the host is empty, the heat pump was not found on this network (for example a different VLAN, or Home Assistant in a container without host networking): enter its IP address. Choose the model and submit; the connection is tested before the heat pump is added.",
+        "data": {
+          "host": "Host",
+          "device_id": "Device ID",
+          "local_key": "Local key",
+          "model": "Model"
+        },
+        "data_description": {
+          "host": "IP address of the heat pump on your local network (a fixed DHCP lease is recommended).",
+          "device_id": "Tuya device ID, filled in from your account.",
           "local_key": "Tuya local key of the device.",
           "model": "Heat pump model."
         },
@@ -29,6 +88,14 @@
         }
       },
       "reconfigure": {
+        "title": "Reconfigure the heat pump connection",
+        "description": "How do you want to update the connection details?",
+        "menu_options": {
+          "cloud": "Sign in with Smart Life / Tuya Smart to read the current local key",
+          "reconfigure_manual": "Enter the connection details manually"
+        }
+      },
+      "reconfigure_manual": {
         "title": "Reconfigure the heat pump connection",
         "description": "Update the connection details. The connection is tested before saving.",
         "data": {
@@ -52,18 +119,54 @@
             }
           }
         }
+      },
+      "reconfigure_confirm": {
+        "title": "Check the connection details",
+        "description": "The local key of **{name}** was read from your account and the IP address from a scan of your local network (the configured address is kept when the heat pump was not found). The connection is tested before saving.",
+        "data": {
+          "host": "Host",
+          "local_key": "Local key",
+          "model": "Model"
+        },
+        "data_description": {
+          "host": "IP address of the heat pump on your local network (a fixed DHCP lease is recommended).",
+          "local_key": "Tuya local key of the device.",
+          "model": "Heat pump model."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Advanced",
+            "data": {
+              "protocol_version": "Protocol version"
+            },
+            "data_description": {
+              "protocol_version": "Tuya local protocol version. Auto tries the model's usual version first, then 3.3, 3.4 and 3.5."
+            }
+          }
+        }
       }
+    },
+    "progress": {
+      "discover": "Searching your local network for {name}. This takes up to 20 seconds."
     },
     "error": {
       "cannot_connect": "Cannot connect to the device. Check the IP address and that no other app keeps a local connection open.",
       "invalid_key": "The device answered but the reply could not be decrypted. Check the local key and the protocol version.",
       "model_mismatch": "The device does not report the datapoints of the selected model.",
-      "unknown": "Unexpected error"
+      "unknown": "Unexpected error",
+      "cannot_get_qr": "Could not get a QR code: {msg}. Check the user code.",
+      "login_failed": "The sign-in was not confirmed ({msg}). Scan the new QR code, confirm the login in the app and press Submit again.",
+      "white_label_app": "This account belongs to a branded Tuya app, which this sign-in does not support. Pair the heat pump in the Smart Life app, or close this dialog and choose manual entry."
     },
     "abort": {
       "already_configured": "This heat pump is already configured.",
       "reconfigure_successful": "The connection was updated.",
-      "unique_id_mismatch": "This is a different device than the one configured."
+      "unique_id_mismatch": "This is a different device than the one configured.",
+      "already_in_progress": "Setup of this heat pump is already in progress.",
+      "cannot_get_qr": "Could not get a new QR code: {msg}",
+      "cannot_list_devices": "Could not read the devices of your account: {msg}. Try again, or enter the details manually.",
+      "no_devices": "No devices with a local key were found in your account. Pair the heat pump in the Smart Life / Tuya Smart app, or enter the details manually.",
+      "unknown": "Unexpected error"
     }
   },
   "options": {
@@ -395,6 +498,12 @@
         "wind_speed": "Wind speed (km/h)",
         "solar_power": "Solar panel power (W)",
         "solar_radiation": "Solar radiation (W/m²)"
+      }
+    },
+    "cloud_device_state": {
+      "options": {
+        "online": "online",
+        "offline": "offline"
       }
     }
   },
@@ -1030,7 +1139,7 @@
   "issues": {
     "invalid_key_or_version": {
       "title": "Cannot decrypt data from {name}",
-      "description": "The heat pump at {host} answers, but its data cannot be decrypted with the configured local key and protocol version {version}. The local key changes when the device is re-paired in the Tuya / Smart Life app. Open the integration, choose **Reconfigure** and enter the current local key (and protocol version)."
+      "description": "The heat pump at {host} answers, but its data cannot be decrypted with the configured local key and protocol version {version}. The local key changes when the device is re-paired in the Tuya / Smart Life app. Open the integration, choose **Reconfigure** and sign in with Smart Life / Tuya Smart to read the current local key, or enter it (and the protocol version) manually."
     }
   },
   "services": {

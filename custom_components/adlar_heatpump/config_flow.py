@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 import logging
 from typing import TYPE_CHECKING, Any, override
 
 from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlowWithReload,
@@ -18,6 +20,10 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    QrCodeSelector,
+    QrCodeSelectorConfig,
+    QrErrorCorrectionLevel,
+    SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -25,16 +31,30 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.helpers.translation import async_get_translations
 import probatio
 
+from .cloud import (
+    QR_PREFIX,
+    CloudDevice,
+    CloudError,
+    CloudLogin,
+    LanDevice,
+    find_on_lan,
+    guess_model,
+    list_devices,
+)
 from .const import (
+    CONF_CLOUD_DEVICE,
     CONF_DEVICE_ID,
     CONF_HEARTBEAT_INTERVAL,
     CONF_LOCAL_KEY,
     CONF_MODEL,
     CONF_PROTOCOL_VERSION,
+    CONF_USER_CODE,
     DEFAULT_HEARTBEAT_INTERVAL,
     DOMAIN,
+    LAN_DISCOVERY_TIMEOUT,
     MAX_HEARTBEAT_INTERVAL,
     MIN_HEARTBEAT_INTERVAL,
     PROTOCOL_AUTO,
@@ -124,10 +144,27 @@ def _entry_data(data: Mapping[str, Any], result: ProbeResult) -> dict[str, Any]:
 
 
 class AdlarConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Set up an Adlar heat pump over the local Tuya protocol."""
+    """Set up an Adlar heat pump over the local Tuya protocol.
+
+    The connection details are typed in (``manual``) or read from the user's Smart Life /
+    Tuya Smart account with a QR sign-in (``cloud`` -> ``scan`` -> ``pick_device`` ->
+    ``discover`` -> ``confirm``). Cloud tokens are kept on this flow instance only, dropped
+    once the device list is read and never stored in the entry.
+    """
 
     VERSION = 1
     MINOR_VERSION = 1
+
+    def __init__(self) -> None:
+        """Initialise the cloud sign-in state."""
+        self._cloud: CloudLogin | None = None
+        self._user_code = ""
+        self._qr_token = ""
+        self._login_info: dict[str, Any] | None = None
+        self._devices: dict[str, CloudDevice] = {}
+        self._device: CloudDevice | None = None
+        self._lan: LanDevice | None = None
+        self._discover_task: asyncio.Task[LanDevice] | None = None
 
     @staticmethod
     @callback
@@ -138,7 +175,32 @@ class AdlarConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @override
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose between the Smart Life / Tuya Smart sign-in and manual entry."""
+        return self.async_show_menu(step_id="user", menu_options=["cloud", "manual"])
+
+    async def async_step_manual(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Ask for the connection details and test them."""
+        return await self._async_new_entry_form("manual", user_input, user_input)
+
+    async def async_step_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the connection details read from the cloud and test them."""
+        return await self._async_new_entry_form(
+            "confirm",
+            user_input,
+            user_input or self._cloud_suggestions(),
+            {"name": self._device.name if self._device else ""},
+        )
+
+    async def _async_new_entry_form(
+        self,
+        step_id: str,
+        user_input: dict[str, Any] | None,
+        suggested: Mapping[str, Any] | None,
+        placeholders: Mapping[str, str] | None = None,
+    ) -> ConfigFlowResult:
+        """Test the connection and create the entry, or show the connection form."""
         errors: dict[str, str] = {}
         if user_input is not None:
             await self.async_set_unique_id(user_input[CONF_DEVICE_ID].strip())
@@ -154,17 +216,71 @@ class AdlarConfigFlow(ConfigFlow, domain=DOMAIN):
                     data=_entry_data(user_input, result),
                 )
         return self.async_show_form(
-            step_id="user",
+            step_id=step_id,
             data_schema=self.add_suggested_values_to_schema(
-                _connection_schema(include_device_id=True), user_input
+                _connection_schema(include_device_id=True), suggested
             ),
             errors=errors,
+            description_placeholders=placeholders,
         )
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        """Choose between the Smart Life / Tuya Smart sign-in and manual entry."""
+        return self.async_show_menu(
+            step_id="reconfigure", menu_options=["cloud", "reconfigure_manual"]
+        )
+
+    async def async_step_reconfigure_manual(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         """Change host, key, model or protocol of an existing entry."""
+        entry = self._get_reconfigure_entry()
+        suggested: Mapping[str, Any] = user_input or {
+            CONF_HOST: entry.data[CONF_HOST],
+            CONF_LOCAL_KEY: entry.data[CONF_LOCAL_KEY],
+            CONF_MODEL: entry.data[CONF_MODEL],
+            SECTION_ADVANCED: {
+                CONF_PROTOCOL_VERSION: entry.data.get(CONF_PROTOCOL_VERSION, PROTOCOL_AUTO)
+            },
+        }
+        return await self._async_reconfigure_form("reconfigure_manual", user_input, suggested)
+
+    async def async_step_reconfigure_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the key and address read from the cloud for the configured device."""
+        entry = self._get_reconfigure_entry()
+        suggested: Mapping[str, Any] | None = user_input
+        if suggested is None:
+            cloud = self._cloud_suggestions()
+            found_host = CONF_HOST in cloud
+            suggested = {
+                CONF_HOST: cloud.get(CONF_HOST, entry.data[CONF_HOST]),
+                CONF_LOCAL_KEY: cloud.get(CONF_LOCAL_KEY, entry.data[CONF_LOCAL_KEY]),
+                CONF_MODEL: entry.data[CONF_MODEL],
+                SECTION_ADVANCED: {
+                    CONF_PROTOCOL_VERSION: cloud[SECTION_ADVANCED][CONF_PROTOCOL_VERSION]
+                    if found_host
+                    else entry.data.get(CONF_PROTOCOL_VERSION, PROTOCOL_AUTO)
+                },
+            }
+        return await self._async_reconfigure_form(
+            "reconfigure_confirm",
+            user_input,
+            suggested,
+            {"name": self._device.name if self._device else entry.title},
+        )
+
+    async def _async_reconfigure_form(
+        self,
+        step_id: str,
+        user_input: dict[str, Any] | None,
+        suggested: Mapping[str, Any],
+        placeholders: Mapping[str, str] | None = None,
+    ) -> ConfigFlowResult:
+        """Test the connection and update the entry, or show the connection form."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -179,21 +295,223 @@ class AdlarConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_update_reload_and_abort(
                     entry, data_updates=_entry_data(data, result)
                 )
-        suggested: Mapping[str, Any] = user_input or {
-            CONF_HOST: entry.data[CONF_HOST],
-            CONF_LOCAL_KEY: entry.data[CONF_LOCAL_KEY],
-            CONF_MODEL: entry.data[CONF_MODEL],
-            SECTION_ADVANCED: {
-                CONF_PROTOCOL_VERSION: entry.data.get(CONF_PROTOCOL_VERSION, PROTOCOL_AUTO)
-            },
-        }
         return self.async_show_form(
-            step_id="reconfigure",
+            step_id=step_id,
             data_schema=self.add_suggested_values_to_schema(
                 _connection_schema(include_device_id=False), suggested
             ),
             errors=errors,
+            description_placeholders=placeholders,
         )
+
+    # ------------------------------------------------- Smart Life / Tuya Smart sign-in
+
+    async def async_step_cloud(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Ask for the user code of the Smart Life / Tuya Smart app."""
+        errors: dict[str, str] = {}
+        placeholders = {"msg": ""}
+        if user_input is not None:
+            try:
+                await self._async_request_qr(user_input[CONF_USER_CODE].strip())
+            except CloudError as err:
+                errors = {"base": "white_label_app" if err.white_label else "cannot_get_qr"}
+                placeholders = {"msg": err.message}
+            else:
+                return await self.async_step_scan()
+        return self.async_show_form(
+            step_id="cloud",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema({probatio.Required(CONF_USER_CODE): TextSelector()}), user_input
+            ),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def async_step_scan(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show the QR code; after the user confirmed it in the app, read the devices."""
+        errors: dict[str, str] = {}
+        placeholders = {"msg": ""}
+        if user_input is not None and self._cloud is not None:
+            try:
+                self._login_info = await self.hass.async_add_executor_job(
+                    self._cloud.login, self._qr_token, self._user_code
+                )
+            except CloudError as err:
+                _LOGGER.debug("QR sign-in not completed (code %s)", err.code or "-")
+                errors = {"base": "white_label_app" if err.white_label else "login_failed"}
+                placeholders = {"msg": err.message}
+                # The token is spent or expired: show a fresh QR code.
+                try:
+                    await self._async_request_qr(self._user_code)
+                except CloudError as qr_err:
+                    return self.async_abort(
+                        reason="cannot_get_qr", description_placeholders={"msg": qr_err.message}
+                    )
+            else:
+                return await self._async_load_devices()
+        return self.async_show_form(
+            step_id="scan",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Optional("qr_code"): QrCodeSelector(
+                        QrCodeSelectorConfig(
+                            data=f"{QR_PREFIX}{self._qr_token}",
+                            scale=5,
+                            error_correction_level=QrErrorCorrectionLevel.QUARTILE,
+                        )
+                    )
+                }
+            ),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def async_step_pick_device(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Let the user pick the heat pump from the account's devices."""
+        if user_input is not None:
+            device = self._devices[user_input[CONF_CLOUD_DEVICE]]
+            self._device = device
+            _LOGGER.debug("Cloud device %s selected", device.id)
+            await self.async_set_unique_id(device.id)
+            if self.source == SOURCE_RECONFIGURE:
+                self._abort_if_unique_id_mismatch()
+            else:
+                self._abort_if_unique_id_configured()
+            return await self.async_step_discover()
+
+        state = await self._async_state_labels()
+        options = [
+            SelectOptionDict(
+                value=device.id,
+                label=" — ".join(
+                    filter(
+                        None,
+                        (
+                            device.name,
+                            device.product_name,
+                            state["online" if device.online else "offline"],
+                        ),
+                    )
+                ),
+            )
+            for device in sorted(
+                self._devices.values(), key=lambda d: (not d.online, d.name.lower())
+            )
+        ]
+        suggested: dict[str, Any] = {}
+        if self.source == SOURCE_RECONFIGURE:
+            configured = self._get_reconfigure_entry().data[CONF_DEVICE_ID]
+            if configured in self._devices:
+                suggested[CONF_CLOUD_DEVICE] = configured
+        elif len(options) == 1:
+            suggested[CONF_CLOUD_DEVICE] = options[0]["value"]
+        return self.async_show_form(
+            step_id="pick_device",
+            data_schema=self.add_suggested_values_to_schema(
+                probatio.Schema(
+                    {
+                        probatio.Required(CONF_CLOUD_DEVICE): SelectSelector(
+                            SelectSelectorConfig(options=options, mode=SelectSelectorMode.LIST)
+                        )
+                    }
+                ),
+                suggested,
+            ),
+        )
+
+    async def async_step_discover(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Look for the selected device on the local network (UDP broadcast)."""
+        device = self._device
+        if device is None:
+            return self.async_abort(reason="unknown")
+        # Always show the progress step first: when called from pick_device, returning
+        # progress_done directly (the scan can finish at once, e.g. on a socket error) would
+        # make the flow manager re-submit pick_device's input to the next step.
+        if self._discover_task is None or not self._discover_task.done():
+            if self._discover_task is None:
+                self._discover_task = self.hass.async_create_task(
+                    self._async_find_on_lan(device.id)
+                )
+            return self.async_show_progress(
+                step_id="discover",
+                progress_action="discover",
+                progress_task=self._discover_task,
+                description_placeholders={"name": device.name},
+            )
+        self._lan = self._discover_task.result()
+        self._discover_task = None
+        return self.async_show_progress_done(
+            next_step_id="reconfigure_confirm" if self.source == SOURCE_RECONFIGURE else "confirm"
+        )
+
+    async def _async_request_qr(self, user_code: str) -> None:
+        """Request a QR login token (raises CloudError)."""
+        if self._cloud is None:
+            self._cloud = CloudLogin()
+        self._qr_token = await self.hass.async_add_executor_job(
+            self._cloud.request_qr_token, user_code
+        )
+        self._user_code = user_code
+
+    async def _async_load_devices(self) -> ConfigFlowResult:
+        """Read the account's devices, then forget the tokens."""
+        login_info, self._login_info = self._login_info, None
+        if login_info is None:
+            return self.async_abort(reason="unknown")
+        try:
+            devices = await self.hass.async_add_executor_job(
+                list_devices, login_info, self._user_code
+            )
+        except CloudError as err:
+            _LOGGER.debug("Listing the cloud devices failed (code %s)", err.code or "-")
+            return self.async_abort(
+                reason="cannot_list_devices", description_placeholders={"msg": err.message}
+            )
+        if not devices:
+            return self.async_abort(reason="no_devices")
+        self._devices = {device.id: device for device in devices}
+        return await self.async_step_pick_device()
+
+    async def _async_find_on_lan(self, device_id: str) -> LanDevice:
+        """Run the LAN scan; any failure just leaves the address empty."""
+        try:
+            async with asyncio.timeout(LAN_DISCOVERY_TIMEOUT):
+                return await self.hass.async_add_executor_job(find_on_lan, device_id)
+        except TimeoutError:
+            _LOGGER.debug("Device %s not found on the local network in time", device_id)
+        except Exception:  # discovery is best effort (OSError, scanner errors)
+            _LOGGER.debug("Local network scan for %s failed", device_id, exc_info=True)
+        return LanDevice(None, PROTOCOL_AUTO)
+
+    async def _async_state_labels(self) -> dict[str, str]:
+        """Return the translated online / offline labels for the device list."""
+        translations = await async_get_translations(
+            self.hass, self.hass.config.language, "selector", {DOMAIN}
+        )
+        prefix = f"component.{DOMAIN}.selector.cloud_device_state.options"
+        return {
+            state: translations.get(f"{prefix}.{state}", state) for state in ("online", "offline")
+        }
+
+    def _cloud_suggestions(self) -> dict[str, Any]:
+        """Suggested form values from the selected cloud device and the LAN scan."""
+        device, lan = self._device, self._lan
+        if device is None:
+            return {}
+        suggested: dict[str, Any] = {
+            CONF_DEVICE_ID: device.id,
+            CONF_LOCAL_KEY: device.local_key,
+            SECTION_ADVANCED: {CONF_PROTOCOL_VERSION: lan.protocol if lan else PROTOCOL_AUTO},
+        }
+        if lan is not None and lan.host:
+            suggested[CONF_HOST] = lan.host
+        if model := guess_model(device):
+            suggested[CONF_MODEL] = model
+        return suggested
 
 
 class AdlarOptionsFlow(OptionsFlowWithReload):

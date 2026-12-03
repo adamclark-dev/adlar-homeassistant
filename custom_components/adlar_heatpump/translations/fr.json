@@ -3,6 +3,14 @@
     "step": {
       "user": {
         "title": "Connecter votre pompe à chaleur Adlar",
+        "description": "Comment voulez-vous saisir les informations de connexion ?",
+        "menu_options": {
+          "cloud": "Se connecter avec Smart Life / Tuya Smart (recommandé)",
+          "manual": "Saisir manuellement l'ID de l'appareil et la clé locale"
+        }
+      },
+      "manual": {
+        "title": "Connecter votre pompe à chaleur Adlar",
         "description": "Saisissez les informations de connexion Tuya locale. La connexion est testée avant l'ajout de la pompe à chaleur.",
         "data": {
           "host": "Hôte",
@@ -12,7 +20,58 @@
         },
         "data_description": {
           "host": "Adresse IP de la pompe à chaleur sur votre réseau local (un bail DHCP fixe est recommandé).",
-          "device_id": "ID de l'appareil Tuya (depuis la plateforme Tuya IoT ou l'assistant tinytuya).",
+          "device_id": "ID de l'appareil Tuya (voir le README : Getting the Device ID and Local key).",
+          "local_key": "Clé locale Tuya de l'appareil.",
+          "model": "Modèle de pompe à chaleur."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Avancé",
+            "data": {
+              "protocol_version": "Version du protocole"
+            },
+            "data_description": {
+              "protocol_version": "Version du protocole local Tuya. Auto essaie d'abord la version habituelle du modèle, puis 3.3, 3.4 et 3.5."
+            }
+          }
+        }
+      },
+      "cloud": {
+        "title": "Se connecter avec Smart Life / Tuya Smart",
+        "description": "L'ID et la clé locale de votre pompe à chaleur sont lus une seule fois depuis votre compte Smart Life ou Tuya Smart. La connexion ne sert que pendant la configuration : la pompe à chaleur est ensuite pilotée en local et aucune connexion cloud n'est enregistrée.\n\nSeuls les comptes Smart Life et Tuya Smart fonctionnent. Si votre pompe à chaleur est dans une application de marque, appairez-la d'abord dans Smart Life ou saisissez les informations manuellement.",
+        "data": {
+          "user_code": "Code utilisateur"
+        },
+        "data_description": {
+          "user_code": "Dans l'application Smart Life / Tuya Smart : Moi → Paramètres (roue dentée) → Compte et sécurité → Code utilisateur."
+        }
+      },
+      "scan": {
+        "title": "Scanner le code QR",
+        "description": "1. Ouvrez l'application Smart Life ou Tuya Smart sur votre téléphone.\n2. Touchez **+** (en haut à droite) → **Scanner** et scannez ce code QR.\n3. Confirmez la connexion dans l'application.\n4. Appuyez sur **Valider**.",
+        "data": {
+          "qr_code": "Code QR"
+        }
+      },
+      "pick_device": {
+        "title": "Choisissez votre pompe à chaleur",
+        "description": "Appareils de votre compte. Les appareils sans clé locale et les sous-appareils de passerelles ne sont pas affichés.",
+        "data": {
+          "device": "Appareil"
+        }
+      },
+      "confirm": {
+        "title": "Vérifier les informations de connexion",
+        "description": "L'ID et la clé locale de **{name}** ont été remplis depuis votre compte, l'adresse IP grâce à un scan de votre réseau local. Si l'hôte est vide, la pompe à chaleur n'a pas été trouvée sur ce réseau (par exemple un autre VLAN, ou Home Assistant dans un conteneur sans réseau hôte) : saisissez son adresse IP. Choisissez le modèle et validez ; la connexion est testée avant l'ajout de la pompe à chaleur.",
+        "data": {
+          "host": "Hôte",
+          "device_id": "ID de l'appareil",
+          "local_key": "Clé locale",
+          "model": "Modèle"
+        },
+        "data_description": {
+          "host": "Adresse IP de la pompe à chaleur sur votre réseau local (un bail DHCP fixe est recommandé).",
+          "device_id": "ID de l'appareil Tuya, rempli depuis votre compte.",
           "local_key": "Clé locale Tuya de l'appareil.",
           "model": "Modèle de pompe à chaleur."
         },
@@ -29,6 +88,14 @@
         }
       },
       "reconfigure": {
+        "title": "Reconfigurer la connexion de la pompe à chaleur",
+        "description": "Comment voulez-vous mettre à jour les informations de connexion ?",
+        "menu_options": {
+          "cloud": "Se connecter avec Smart Life / Tuya Smart pour lire la clé locale actuelle",
+          "reconfigure_manual": "Saisir manuellement les informations de connexion"
+        }
+      },
+      "reconfigure_manual": {
         "title": "Reconfigurer la connexion de la pompe à chaleur",
         "description": "Mettez à jour les informations de connexion. La connexion est testée avant l'enregistrement.",
         "data": {
@@ -52,18 +119,54 @@
             }
           }
         }
+      },
+      "reconfigure_confirm": {
+        "title": "Vérifier les informations de connexion",
+        "description": "La clé locale de **{name}** a été lue depuis votre compte et l'adresse IP grâce à un scan de votre réseau local (l'adresse configurée est conservée si la pompe à chaleur n'a pas été trouvée). La connexion est testée avant l'enregistrement.",
+        "data": {
+          "host": "Hôte",
+          "local_key": "Clé locale",
+          "model": "Modèle"
+        },
+        "data_description": {
+          "host": "Adresse IP de la pompe à chaleur sur votre réseau local (un bail DHCP fixe est recommandé).",
+          "local_key": "Clé locale Tuya de l'appareil.",
+          "model": "Modèle de pompe à chaleur."
+        },
+        "sections": {
+          "advanced": {
+            "name": "Avancé",
+            "data": {
+              "protocol_version": "Version du protocole"
+            },
+            "data_description": {
+              "protocol_version": "Version du protocole local Tuya. Auto essaie d'abord la version habituelle du modèle, puis 3.3, 3.4 et 3.5."
+            }
+          }
+        }
       }
+    },
+    "progress": {
+      "discover": "Recherche de {name} sur votre réseau local. Cela prend jusqu'à 20 secondes."
     },
     "error": {
       "cannot_connect": "Impossible de se connecter à l'appareil. Vérifiez l'adresse IP et qu'aucune autre application ne garde une connexion locale ouverte.",
       "invalid_key": "L'appareil a répondu, mais la réponse n'a pas pu être déchiffrée. Vérifiez la clé locale et la version du protocole.",
       "model_mismatch": "L'appareil ne fournit pas les points de données du modèle sélectionné.",
-      "unknown": "Erreur inattendue"
+      "unknown": "Erreur inattendue",
+      "cannot_get_qr": "Impossible d'obtenir un code QR : {msg}. Vérifiez le code utilisateur.",
+      "login_failed": "La connexion n'a pas été confirmée ({msg}). Scannez le nouveau code QR, confirmez la connexion dans l'application et appuyez de nouveau sur Valider.",
+      "white_label_app": "Ce compte appartient à une application Tuya de marque, que cette connexion ne prend pas en charge. Appairez la pompe à chaleur dans l'application Smart Life, ou fermez cette fenêtre et choisissez la saisie manuelle."
     },
     "abort": {
       "already_configured": "Cette pompe à chaleur est déjà configurée.",
       "reconfigure_successful": "La connexion a été mise à jour.",
-      "unique_id_mismatch": "Il s'agit d'un autre appareil que celui configuré."
+      "unique_id_mismatch": "Il s'agit d'un autre appareil que celui configuré.",
+      "already_in_progress": "La configuration de cette pompe à chaleur est déjà en cours.",
+      "cannot_get_qr": "Impossible d'obtenir un nouveau code QR : {msg}",
+      "cannot_list_devices": "Impossible de lire les appareils de votre compte : {msg}. Réessayez, ou saisissez les informations manuellement.",
+      "no_devices": "Aucun appareil avec une clé locale n'a été trouvé dans votre compte. Appairez la pompe à chaleur dans l'application Smart Life / Tuya Smart, ou saisissez les informations manuellement.",
+      "unknown": "Erreur inattendue"
     }
   },
   "options": {
@@ -395,6 +498,12 @@
         "wind_speed": "Vitesse du vent (km/h)",
         "solar_power": "Puissance des panneaux solaires (W)",
         "solar_radiation": "Rayonnement solaire (W/m²)"
+      }
+    },
+    "cloud_device_state": {
+      "options": {
+        "online": "en ligne",
+        "offline": "hors ligne"
       }
     }
   },
@@ -1030,7 +1139,7 @@
   "issues": {
     "invalid_key_or_version": {
       "title": "Impossible de déchiffrer les données de {name}",
-      "description": "La pompe à chaleur à l'adresse {host} répond, mais ses données ne peuvent pas être déchiffrées avec la clé locale configurée et la version du protocole {version}. La clé locale change lorsque l'appareil est de nouveau appairé dans l'application Tuya / Smart Life. Ouvrez l'intégration, choisissez **Reconfigurer** et saisissez la clé locale actuelle (et la version du protocole)."
+      "description": "La pompe à chaleur à l'adresse {host} répond, mais ses données ne peuvent pas être déchiffrées avec la clé locale configurée et la version du protocole {version}. La clé locale change lorsque l'appareil est de nouveau appairé dans l'application Tuya / Smart Life. Ouvrez l'intégration, choisissez **Reconfigurer** et connectez-vous avec Smart Life / Tuya Smart pour lire la clé locale actuelle, ou saisissez-la (avec la version du protocole) manuellement."
     }
   },
   "services": {

@@ -4,7 +4,7 @@ Guidance for Claude Code (claude.ai/code) in this repository.
 
 ## What this is
 
-A native **Home Assistant custom integration** (`adlar_heatpump`, distributed via HACS) for Adlar
+A native **Home Assistant custom integration** (`adlar_heatpump`, distributed via the Home Assistant Marketplace, formerly HACS; `hacs.json` is still the manifest it reads) for Adlar
 heat pumps over the **local Tuya protocol** (tinytuya, protocol 3.3/3.4/3.5). Models: Aurora II
 (full smart features), Fjord Pro and Fjord I/II (experimental, energy tracking only). It is a
 port of the former Homey TypeScript app; the smart-feature logic is a faithful port of that code.
@@ -68,6 +68,10 @@ examples/lovelace-dashboard.yaml
   in all four languages.
 - Logging via `logging.getLogger(__name__)`; no `print`. Full type hints; no `Any` casts to silence mypy.
 - Events: `adlar_heatpump_event` with `type` = the former Homey trigger id.
+- **Cloud sign-in is setup-only** (`cloud.py`, tuya-device-sharing-sdk): the Smart Life / Tuya Smart
+  QR login in the config/reconfigure flow only reads device ID and local key; tokens stay on the flow
+  instance (never stored in an entry, never logged) and runtime stays local. The client id
+  `HA_3y9q4ak7g4ephrvke` / schema `haauthorize` are borrowed from HA core's `tuya` integration.
 
 ## Commands
 

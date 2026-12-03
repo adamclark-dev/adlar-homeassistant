@@ -1,6 +1,6 @@
 # Adlar Heat Pump (Tuya local) for Home Assistant
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://hacs.xyz/docs/faq/custom_repositories)
+[![Marketplace: custom repository](https://img.shields.io/badge/Marketplace-custom%20repository-41BDF5.svg)](https://hacs.xyz/docs/marketplace/)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
 
 A native Home Assistant integration for Adlar heat pumps that talks to the device over the
@@ -26,39 +26,95 @@ response become entities; unconnected temperature probes (value `-1000`) show as
 
 - Home Assistant **2026.11** or newer.
 - The heat pump on the same network as Home Assistant, ideally with a fixed IP (DHCP reservation).
-- The device's **Device ID** and **Local key**.
+- The device's **Device ID** and **Local key**: the integration can read them from your Smart
+  Life / Tuya Smart account during setup (see below).
 
-## Installation (HACS)
+## Installation
 
-1. In HACS open the menu (⋮) → **Custom repositories**.
-2. Add `https://github.com/adamclark-dev/adlar-homeassistant` with type **Integration**.
+Since Home Assistant 2026.11, HACS is built in as the **Marketplace** (Settings → Marketplace),
+and the separate HACS integration can no longer be installed. This repository is not in the
+public catalog yet, so add it as a custom repository or install it manually.
+
+### Marketplace (recommended, you get update notifications)
+
+1. Go to **Settings → Marketplace** and accept the one-time warning.
+2. Add `https://github.com/adamclark-dev/adlar-homeassistant` as a custom repository with type
+   **Integration**. Adding custom repositories requires linking a GitHub account to the
+   Marketplace.
 3. Install **Adlar Heat Pump (Tuya local)** and restart Home Assistant.
 4. Go to **Settings → Devices & services → Add integration** and search for *Adlar*.
 
-Manual installation: copy `custom_components/adlar_heatpump` into your
-`config/custom_components/` folder and restart.
+### Manual
+
+1. Copy the `custom_components/adlar_heatpump` folder from this repository into
+   `/config/custom_components/` on your Home Assistant (for example with the File editor or
+   Samba app, or `scp`).
+2. Restart Home Assistant.
+3. Go to **Settings → Devices & services → Add integration** and search for *Adlar*.
+
+With a manual install you won't get update notifications: repeat step 1 for each new version.
+
+### Home Assistant 2026.10 or older
+
+This integration needs 2026.11 or newer. Update Home Assistant first. On older versions the
+classic HACS (**HACS → ⋮ → Custom repositories**) would show the repository, but the
+integration won't load.
 
 ## Getting the Device ID and Local key
 
-The heat pump must first be paired with the Smart Life / Tuya Smart app. Then use either:
+You don't need to look them up yourself: the integration can read them from your **Smart Life**
+or **Tuya Smart** account during setup. The cloud sign-in is used only once, to fetch the details;
+the login is not stored and the heat pump is controlled locally afterwards. No Tuya developer
+account is needed.
 
-- **tinytuya wizard** (easiest): `pip install tinytuya`, then `python -m tinytuya wizard`. It asks
-  for the API key/secret of a (free) Tuya IoT developer project linked to your Smart Life
-  account and writes `devices.json` with `id` (Device ID), `key` (Local key) and the IP address.
-  See the [tinytuya setup guide](https://github.com/jasonacox/tinytuya#setup-wizard---getting-local-keys).
-- **Tuya IoT Platform** (<https://iot.tuya.com>): create a cloud project, link your app account
-  under *Devices → Link App Account*, open the device and use the API Explorer
-  (*Device Management → Query device details*) to read `id` and `local_key`.
+**Before you start:** the heat pump must be paired with the **Smart Life** or **Tuya Smart** app.
+The sign-in only works with Smart Life / Tuya Smart accounts. If the heat pump is paired with the
+Adlår app or another brand (white-label) app, the sign-in fails with a "designated app" message:
+reset the heat pump's Wi-Fi and pair it with Smart Life instead (this will probably remove it
+from the brand app), or enter the details manually.
 
-The local key changes when the device is re-paired in the app. If that happens the integration
-raises a repair issue; use **Reconfigure** to enter the new key.
+1. In the Smart Life / Tuya Smart app, go to **Me → ⚙️ Settings → Account and Security →
+   User Code** and copy the code.
+2. In Home Assistant, add the integration and choose **Sign in with Smart Life / Tuya Smart**.
+   Enter the user code.
+3. Scan the QR code with the app (**+** at the top right → **Scan**), confirm the login in the
+   app and press **Submit**.
+4. Pick the heat pump from the list of devices in your account.
+5. The integration searches your local network for the heat pump (up to about 20 seconds) and
+   fills in the IP address and protocol version. Choose the model and submit.
+
+If the IP address stays empty, the heat pump's broadcast did not reach Home Assistant, for
+example because it is in a different VLAN or Home Assistant runs in a container without host
+networking. Enter the IP address yourself in that case.
+
+Tip: give the heat pump a fixed IP address in your router (a DHCP reservation).
+
+The local key changes every time the device is paired again in the app. If that happens, the
+integration raises a repair issue. Open the integration, choose **Reconfigure** and sign in again
+to fetch the new key (or enter it manually).
+
+### Fallback: Tuya Local
+
+If you prefer not to sign in through this integration, you can read the details with the QR
+login of the community [Tuya Local](https://github.com/make-all/tuya-local) integration:
+install it from the Marketplace, start its cloud-assisted setup with your user code, pick the
+heat pump and copy the **Device ID**, **Local key** and **IP address** shown. Then **cancel** the
+flow (these heat pumps usually allow only one local connection), remove Tuya Local and choose
+**Enter device ID and local key manually** in this integration.
 
 ## Setup
 
-The config flow asks for host, Device ID, local key and model. Under **Advanced** you can pick the
-Tuya protocol version (3.3, 3.4, 3.5) or *Auto*, which tries the model's usual version first and
-then the others. The connection is tested before the entry is created. Host, local key and model
-can later be changed with **Reconfigure** without losing history.
+Add the integration (**Settings → Devices & services → Add integration → Adlar**) and choose:
+
+- **Sign in with Smart Life / Tuya Smart** (recommended): fills in Device ID, local key, IP
+  address and protocol version as described above, and preselects the model when the product
+  name makes it clear.
+- **Enter device ID and local key manually**: type host, Device ID, local key and model yourself.
+
+Both end in the same form. Under **Advanced** you can pick the Tuya protocol version (3.3, 3.4,
+3.5) or *Auto*, which tries the model's usual version first and then the others. The connection
+is tested before the entry is created. Host, local key and model can later be changed with
+**Reconfigure** (again with sign-in or manual entry) without losing history.
 
 ## Options
 
@@ -192,8 +248,8 @@ be omitted.
 
 The price source entity is read from its state and attributes. Supported, in this order:
 
-1. **Nord Pool** (HACS): `raw_today` / `raw_tomorrow` lists of `{start, end, value}`.
-2. **ENTSO-e** (HACS): `prices_today` / `prices_tomorrow` or `prices` lists of `{time, price}`.
+1. **Nord Pool** (custom integration): `raw_today` / `raw_tomorrow` lists of `{start, end, value}`.
+2. **ENTSO-e** (custom integration): `prices_today` / `prices_tomorrow` or `prices` lists of `{time, price}`.
 3. **Tibber-like / generic**: `today` / `tomorrow` or `prices` / `data` / `forecast` lists of
    objects with a start key (`start`, `startsAt`, `starts_at`, `start_time`, `time`, `from`,
    `datetime`) and a value key (`value`, `price`, `total`, `price_per_kwh`, `electricity_price`).
