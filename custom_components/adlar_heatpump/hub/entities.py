@@ -3,7 +3,8 @@
 House entities (on the heat pump device): the *Heating hub* and *Holiday mode* switches, the
 heat demand, demand room and flow adjustment sensors and (with presence entities configured)
 the *Someone home* binary sensor. Per room (a device per room, via the heat pump): a
-climate entity, *Calling for heat* and *Window open* binary sensors and a *Valve* sensor.
+climate entity, *Calling for heat* and *Window open* binary sensors, a *Valve* sensor and a
+diagnostic *Heat-up rate* sensor (learned °C/h, 0.8.0).
 Rooms created later are added through the platforms' remembered ``async_add_entities``.
 """
 
@@ -26,6 +27,7 @@ from homeassistant.const import (
     ATTR_TEMPERATURE,
     PERCENTAGE,
     PRECISION_TENTHS,
+    EntityCategory,
     Platform,
     UnitOfTemperature,
 )
@@ -43,6 +45,7 @@ if TYPE_CHECKING:
     from .manager import HubManager
 
 PRESETS = ["comfort", "eco", "boost"]
+RATE_UNIT = "°C/h"
 
 
 class HubEntity(Entity):
@@ -357,6 +360,7 @@ class RoomClimate(RoomEntity, ClimateEntity):
             "next_change": iso_from_ms(change[0]) if change else None,
             "next_change_mode": change[1] if change else None,
             "override_until": iso_from_ms(override.until_ms) if override else None,
+            "preheat_active": rt.preheat.active if rt else False,
         }
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
@@ -471,6 +475,38 @@ class ValveSensor(RoomEntity, SensorEntity):
         return self.native_value
 
 
+class HeatUpRateSensor(RoomEntity, SensorEntity):
+    """Learned heat-up rate of the room (°C/h at the current indoor - outdoor difference)."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_native_unit_of_measurement = RATE_UNIT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, hub: HubManager, room: Room) -> None:
+        """Initialise."""
+        super().__init__(hub, room, "rate", "hub_heat_up_rate")
+
+    @property
+    def native_value(self) -> float | None:
+        """Rate in °C/h."""
+        rt = self.hub.rooms_rt.get(self.room_id)
+        return self.hub.rate_estimate(rt).rate_c_per_h if rt else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Sample count and confidence (low / medium / high)."""
+        rt = self.hub.rooms_rt.get(self.room_id)
+        estimate = self.hub.rate_estimate(rt) if rt else None
+        return {
+            "samples": estimate.samples if estimate else 0,
+            "confidence": estimate.confidence if estimate else None,
+        }
+
+    def _snapshot(self) -> Any:
+        return (self.native_value, repr(self.extra_state_attributes))
+
+
 # ------------------------------------------------------------------ providers
 
 
@@ -481,7 +517,7 @@ def room_entities(hub: HubManager, room: Room, platform: Platform) -> list[Entit
     if platform == Platform.BINARY_SENSOR:
         return [CallingForHeatSensor(hub, room), WindowOpenSensor(hub, room)]
     if platform == Platform.SENSOR:
-        return [ValveSensor(hub, room)]
+        return [ValveSensor(hub, room), HeatUpRateSensor(hub, room)]
     return []
 
 

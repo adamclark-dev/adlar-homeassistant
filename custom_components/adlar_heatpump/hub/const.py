@@ -7,7 +7,7 @@ from typing import Final
 
 from ..const import DOMAIN
 
-HUB_STORE_VERSION: Final = 2  # 2: schedules, presence, holiday (0.7.0)
+HUB_STORE_VERSION: Final = 3  # 2: schedules, presence, holiday (0.7.0); 3: learning (0.8.0)
 HUB_SAVE_DELAY: Final = 2  # seconds (debounced Store writes)
 EVALUATE_DELAY: Final = 1.0  # seconds after a watched entity changed
 FIRST_EVALUATE_DELAY: Final = 15.0  # seconds after start (other integrations still loading)
@@ -44,7 +44,7 @@ def room_device_identifier(device_id: str, room_id: str) -> str:
 
 
 def room_unique_id(device_id: str, room_id: str, kind: str) -> str:
-    """Return the unique id of a room entity (kind: climate / calling / window / valve)."""
+    """Return the unique id of a room entity (kind: climate / calling / window / valve / rate)."""
     return f"{device_id}_hub_room_{room_id}_{kind}"
 
 
@@ -54,8 +54,21 @@ ROOM_ENTITY_KINDS: Final = (
     ("binary_sensor", "calling"),
     ("binary_sensor", "window"),
     ("sensor", "valve"),
+    ("sensor", "rate"),
 )
 
 # house entity keys (unique id = <device id>_<key>) added in 0.7.0
 HOLIDAY_KEY: Final = "hub_holiday"
 SOMEONE_HOME_KEY: Final = "hub_someone_home"
+
+# house status ``entities`` (panel history / statistics): name -> sensor keys (unique id =
+# <device id>_<key>), the first existing enabled entity wins
+HOUSE_ENTITY_KEYS: Final[dict[str, tuple[str, ...]]] = {
+    "demand": ("hub_heat_demand",),
+    "flow_adjustment": ("hub_flow_adjustment",),
+    "flow_temp": ("outlet_temperature",),
+    "return_temp": ("inlet_temperature",),
+    "outdoor_temp": ("ambient_temperature",),
+    "energy_today": ("external_energy_daily", "energy_today"),
+    "cost_today": ("energy_cost_daily",),
+}

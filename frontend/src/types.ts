@@ -14,7 +14,9 @@ export type EffectiveMode =
   | "window"
   | "away"
   | "holiday"
-  | "override";
+  | "override"
+  /** Optimum start: heating early so the room reaches comfort at the next comfort period. */
+  | "preheat";
 export type OverrideDuration = "next_change" | "2h" | "4h" | "permanent";
 
 export const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
@@ -50,6 +52,16 @@ export interface HubSettings {
   holiday_temp: number;
   /** Duration used by the panel's +/- buttons and the climate entity's set_temperature. */
   override_default: OverrideDuration;
+  /** Optimum start for auto rooms, using each room's learned heat-up rate. */
+  preheat_enabled: boolean;
+  /** Longest pre-heat before a comfort period. */
+  max_preheat_min: number;
+  /** Opt-in: shift heating towards cheap electricity hours. */
+  price_aware: boolean;
+  /** Added to comfort/pre-heat rooms during cheap hours (never above comfort + 1 °C). */
+  price_preheat_c: number;
+  /** Taken off eco/away rooms during expensive hours (never below 12 °C or the holiday temp). */
+  price_setback_c: number;
 }
 
 export interface HolidayState {
@@ -144,6 +156,80 @@ export interface RoomStatus {
   next_change?: NextChange | null;
   override?: RoomOverride | null;
   use_presence?: boolean;
+  learning?: RoomLearning | null;
+  preheat?: PreheatStatus | null;
+  /** Price-aware adjustment applied to the target right now (°C; 0 when none). */
+  price_adjust_c?: number | null;
+  /** Last 5 pre-heat accuracy entries (full list via room/insights). */
+  accuracy?: AccuracyEntry[];
+  /** Entity ids the panel queries from the recorder (null when the entity does not exist). */
+  entities?: RoomEntities | null;
+}
+
+export type LearningConfidence = "low" | "medium" | "high";
+
+export interface RoomLearning {
+  /** Learned heat-up rate at the current indoor-outdoor difference; 1.0 default when low. */
+  rate_c_per_h: number | null;
+  samples: number;
+  confidence: LearningConfidence;
+  /** The measured heat-ups (room/insights only). */
+  points?: LearningPoint[];
+}
+
+export interface LearningPoint {
+  at: Timestamp;
+  rate_c_per_h: number;
+  /** Indoor minus outdoor temperature at the start of the heat-up (°C). */
+  delta_t: number | null;
+}
+
+export interface PreheatStatus {
+  active: boolean;
+  /** When pre-heat starts (or started) for the coming comfort period. */
+  start_at: Timestamp;
+  /** The comfort period start it heats towards. */
+  for_change_at: Timestamp;
+}
+
+export interface AccuracyEntry {
+  change_at: Timestamp;
+  /** null = not reached within 2 hours of the comfort start. */
+  reached_at: Timestamp;
+  /** Negative = early; null when not reached. */
+  minutes_late: number | null;
+}
+
+export interface RoomEntities {
+  climate: string | null;
+  valve: string | null;
+  calling: string | null;
+  /** Heat-up rate sensor. */
+  rate?: string | null;
+}
+
+/** adlar_heatpump/hub/room/insights result. */
+export interface RoomInsights {
+  learning: RoomLearning | null;
+  accuracy: AccuracyEntry[];
+}
+
+export type PriceLevel = "cheap" | "normal" | "expensive";
+
+export interface PriceStatus {
+  enabled: boolean;
+  /** null = no price data for this hour. */
+  level: PriceLevel | null;
+}
+
+export interface HouseEntities {
+  demand: string | null;
+  flow_adjustment: string | null;
+  flow_temp: string | null;
+  return_temp: string | null;
+  outdoor_temp: string | null;
+  energy_today: string | null;
+  cost_today: string | null;
 }
 
 export interface NextChange {
@@ -182,6 +268,8 @@ export interface HubStatus {
   holiday?: { enabled: boolean; until: Timestamp } | null;
   /** Bumped on every config change; the panel re-fetches the config when it changes. */
   config_version?: number;
+  price?: PriceStatus | null;
+  entities?: HouseEntities | null;
 }
 
 /** A subscription event: a status push, or {closed: true} when the backend ends it. */
@@ -249,6 +337,7 @@ export interface HomeAssistant {
   user?: { is_admin: boolean; name?: string };
   language?: string;
   locale?: { language?: string };
+  themes?: { darkMode?: boolean };
   config: { currency?: string; unit_system?: { temperature?: string } };
   connection: HassConnection;
   callWS<T>(message: Record<string, unknown> & { type: string }): Promise<T>;
@@ -263,3 +352,41 @@ export interface WsError {
   code?: string;
   message?: string;
 }
+
+// ---- Recorder websocket shapes (HA 2026.11 core: history/websocket_api.py,
+// recorder/websocket_api.py, recorder/models/state.py row_to_compressed_state) ----
+
+/**
+ * One row of `history/history_during_period` (compressed state format): `s` state, `a`
+ * attributes (absent with no_attributes, and on all but the first row with minimal_response
+ * for non-attribute domains), `lu` last_updated epoch seconds, `lc` last_changed only when it
+ * differs from lu.
+ */
+export interface HistoryState {
+  s: string;
+  a?: Record<string, unknown>;
+  lu: number;
+  lc?: number;
+}
+
+/** entity_id -> rows in time order; `{}` when nothing was recorded. */
+export type HistoryResult = Record<string, HistoryState[]>;
+
+export type StatisticsPeriod = "5minute" | "hour" | "day" | "week" | "month" | "year";
+export type StatisticType = "change" | "last_reset" | "max" | "mean" | "min" | "state" | "sum";
+
+/** One row of `recorder/statistics_during_period`; start/end are epoch milliseconds. */
+export interface StatisticValue {
+  start: number;
+  end: number;
+  change?: number | null;
+  max?: number | null;
+  mean?: number | null;
+  min?: number | null;
+  state?: number | null;
+  sum?: number | null;
+  last_reset?: number | null;
+}
+
+/** statistic_id -> rows; ids without statistics are missing. */
+export type StatisticsResult = Record<string, StatisticValue[]>;

@@ -310,10 +310,11 @@ own temperature sensor and window sensors, a comfort and an eco temperature and 
   minimum run and off times. Hot water keeps working while space heating is off.
 
 Each room becomes a device with a climate entity, *Calling for heat* and *Window open* binary
-sensors and a *Valve* sensor. The climate entity's HVAC modes are *Auto* (follow the schedule),
+sensors, a *Valve* sensor and a diagnostic *Heat-up rate* sensor (°C/h, see *Learning*). The climate entity's HVAC modes are *Auto* (follow the schedule),
 *Heat* (manual comfort or eco, chosen by preset) and *Off*; presets comfort, eco and boost.
 Setting its temperature creates an override (see below); its attributes show the effective
-mode, the next schedule change and when an override ends. On the heat pump device the hub adds
+mode, the next schedule change, when an override ends and whether pre-heat runs
+(`preheat_active`). On the heat pump device the hub adds
 a *Heating hub* switch (master switch), a *Holiday mode* switch, *Heat demand*, *Demand room*
 and *Flow adjustment* sensors and, with presence entities set, a *Someone home* binary sensor.
 Events: `hub_heat_off` and `hub_heat_on` when the hub switches space heating.
@@ -341,8 +342,56 @@ while: until the room's next schedule change (the default, 2 h without a schedul
 permanently (until cleared). Picking a mode or preset ends an override.
 
 What wins, highest first: an open window (off), the room switched off, holiday, boost, an
-override, presence away (rooms following presence), the schedule (auto) and finally the manual
-comfort or eco temperature.
+override, presence away (rooms following presence), the schedule (auto, with pre-heat before a
+comfort period) and finally the manual comfort or eco temperature. A price adjustment (see
+below) is applied last.
+
+**Learning.** The hub learns how fast every room warms up. Each time a room starts calling for
+heat it follows the heat-up until the room reaches its target, stops calling or 6 h have passed;
+a change of the target (window, boost, override, schedule) discards it. Heat-ups of at least
+20 minutes and 0.3 °C, with the room temperature known throughout, become samples: the rate in
+°C/h and the indoor − outdoor difference at the start (outdoor = the smart features' outdoor
+source, else the heat pump's ambient sensor). From the last 30 samples the hub fits
+*rate = a − b × (indoor − outdoor)*, so a room heats up more slowly when it is colder outside,
+limited to 0.2–6 °C/h. Until a room has 3 samples it uses 1 °C/h (confidence *low*; 3–9 samples
+*medium*, 10 or more *high*). The *Heat-up rate* sensor and the panel show the rate; **Reset
+learning** in the panel starts a room (or every room) again, e.g. after new radiators.
+
+**Pre-heat (optimum start).** With *Pre-heat* on (the default) a room in auto mode starts
+heating before a comfort period so that it is warm at the start rather than from then on: it
+needs *(comfort − room temperature) ÷ learned rate*, plus 10 %, and starts at most *max
+pre-heat time* (180 min) early. While it runs the room's effective mode is *preheat* (comfort
+temperature). It never runs while a window is open, the room is off, on holiday, away, boosted
+or overridden. Per room the panel keeps the last 20 comfort starts: when the room was warm
+(comfort − 0.2 °C) and how many minutes early (negative) or late it was, or *not reached* when it
+did not get there within 2 h.
+
+**Price-aware heating** (off by default). With an electricity price entity set in the smart
+features' options, the hub sorts every hour of a day into *cheap* (the day's cheapest quarter),
+*expensive* (the dearest quarter) or *normal*; a flat tariff is all normal. When on:
+
+- pre-heat may start earlier, at the start of the latest cheap hour (still within the maximum
+  pre-heat time);
+- in a cheap hour, rooms at comfort or pre-heating get *+0.5 °C* (never more than comfort
+  + 1 °C);
+- in an expensive hour, rooms at eco or away get *−1 °C* (never below 12 °C or the holiday
+  temperature, whichever is higher). Comfort is never reduced.
+
+Without price data the feature does nothing and the panel warns. The room's status shows the
+adjustment.
+
+**Insights.** The panel's room view charts the room temperature against its target, calling
+and pre-heat periods and the valve opening over 24 hours or 7 days, the learned rate (with a
+*Measured heat-ups* table of every heat-up behind it: when it started, the indoor − outdoor
+difference and its rate) and the pre-heat accuracy. The **Insights** screen shows the house
+demand and flow adjustment, the heat pump's flow, return and outdoor temperatures, daily energy
+and cost bars over 7 or 30 days and every room's learned rate. Administrators can reset a room's
+learning from its room view, or every room's with *Reset learning for all rooms* on the Insights
+screen. All charts read Home Assistant's own recorder, so they only cover entities the recorder
+keeps: daily bars use the long-term statistics where the sensor has them (the daily energy
+sensor) and otherwise the highest value recorded each day in the history. The daily cost sensor
+has no long-term statistics, so its bars come from the history and only reach back as far as the
+recorder keeps history (10 days by default).
 
 **Setup**
 
@@ -524,8 +573,8 @@ core cards (thermostat, water heater, COP/energy/price graphs, adaptive section)
 - Aurora DPS 18 ("energy today") is not confirmed on all firmware versions.
 - The device accepts one local connection at a time; close other local Tuya clients.
 - No cloud fallback and no Modbus.
-- The heating hub's control tuning (flow steps, valve thresholds) has not been field tested yet;
-  room schedules and presence follow in a later release.
+- The heating hub's control tuning (flow steps, valve thresholds), learning and pre-heat have not
+  been field tested yet.
 
 ## Credits
 

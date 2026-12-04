@@ -370,6 +370,9 @@
       },
       "hub_valve": {
         "default": "mdi:valve"
+      },
+      "hub_heat_up_rate": {
+        "default": "mdi:home-thermometer-outline"
       }
     },
     "switch": {

@@ -37,6 +37,15 @@ Room targets (0.7.0): schedules, presence, holiday and overrides are resolved by
 Assistant time zone. Status pushes carry ``config_version`` (bumped on every configuration
 change) so the panel can re-fetch the configuration. Stopping the hub closes the status
 subscriptions (an event ``{"closed": true, "reason": "hub_stopped"}``, then an error result).
+
+Learning, pre-heat and prices (0.8.0): every evaluation feeds the room's heat-up episodes
+(:mod:`..core.hub.learning`) with the room temperature, its target without price adjustment and
+the outdoor temperature (the smart manager's fresh external outdoor source, else the heat pump's
+ambient sensor). Auto rooms pre-heat towards a comfort period (:mod:`..core.hub.preheat`) with
+the learned rate. Price levels come from the smart manager's hourly prices (the data behind the
+cheap-hours sensor, :func:`..core.hub.price.classify_hours`); without prices the price-aware
+feature is inactive (warning ``no_price_data`` while it is enabled). Learned samples and the
+pre-heat accuracy log are persisted with the room runtime (Store v3).
 """
 
 from __future__ import annotations
@@ -89,9 +98,18 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 from ..const import DOMAIN
 from ..core.hub.demand import DemandResult, house_demand, weighted_indoor
 from ..core.hub.flow import FlowState, flow_step, heat_request, heat_wait_reason
+from ..core.hub.learning import RateEstimate, RoomLearning
 from ..core.hub.model import Holiday, HubConfig, HubSettings, Room, migrate_stored
 from ..core.hub.override import Override, make_override, override_until
+from ..core.hub.preheat import (
+    AccuracyEntry,
+    AccuracyLog,
+    PreheatState,
+    needed_minutes,
+    preheat_start_ms,
+)
 from ..core.hub.presence import PresenceState, anyone_home
+from ..core.hub.price import classify_hours, level_at
 from ..core.hub.room import RoomState, WindowState, evaluate_room, room_temperature
 from ..core.hub.schedule import next_change, scheduled_mode
 from ..core.hub.trv import (
@@ -102,6 +120,7 @@ from ..core.hub.trv import (
     valve_entity_rank,
     valve_from_attributes,
 )
+from ..core.util.jscompat import js_round_to
 from ..entity import async_write_mode, mode_state
 from ..smart.const import SOURCE_INDOOR
 from ..smart.manager import HubInput
@@ -113,6 +132,7 @@ from .const import (
     EVENT_HUB_HEAT_OFF,
     EVENT_HUB_HEAT_ON,
     FIRST_EVALUATE_DELAY,
+    HOUSE_ENTITY_KEYS,
     HUB_SAVE_DELAY,
     HUB_STORE_VERSION,
     ROOM_ENTITY_KINDS,
@@ -146,6 +166,26 @@ def iso_from_ms(value: float | None) -> str | None:
     return datetime.fromtimestamp(value / 1000, tz=UTC).isoformat()
 
 
+def accuracy_status(entry: AccuracyEntry) -> dict[str, Any]:
+    """``{change_at, reached_at, minutes_late}`` of a pre-heat accuracy entry (ISO times)."""
+    return {
+        "change_at": iso_from_ms(entry.change_ms),
+        "reached_at": iso_from_ms(entry.reached_ms),
+        "minutes_late": int(entry.minutes_late) if entry.minutes_late is not None else None,
+    }
+
+
+@dataclass(slots=True, frozen=True)
+class _RoomInputs:
+    """Per-evaluation inputs of a room besides its runtime state."""
+
+    temperature: float | None
+    boost_active: bool
+    valve_pct: float | None
+    house_away: bool
+    holiday_temp: float | None
+
+
 def _datetime_ms(value: datetime) -> float:
     return value.timestamp() * 1000
 
@@ -160,7 +200,7 @@ def _float(value: Any) -> float | None:
 
 
 class HubStore(Store[dict[str, Any]]):
-    """Hub Store with the v1 -> v2 migration (0.7.0)."""
+    """Hub Store with the v1 -> v2 (0.7.0) and v2 -> v3 (0.8.0) migrations."""
 
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
@@ -175,6 +215,8 @@ class RoomRuntime:
     ``last_on_mode`` is the last mode other than off (auto / comfort / eco, used by turn on),
     ``last_manual_mode`` the last comfort / eco (used by HVAC mode *heat*).
     ``scheduled`` / ``next_change`` are the schedule's mode and next change (auto rooms).
+    ``learning`` (samples persisted) and ``accuracy`` (entries persisted) are the learned
+    heat-up rate and the pre-heat accuracy log, ``delta_t`` the latest indoor - outdoor difference.
     """
 
     window: WindowState = field(default_factory=WindowState)
@@ -186,6 +228,10 @@ class RoomRuntime:
     state: RoomState | None = None
     scheduled: str | None = None
     next_change: tuple[float, str] | None = None
+    learning: RoomLearning = field(default_factory=RoomLearning)
+    preheat: PreheatState = field(default_factory=PreheatState)
+    accuracy: AccuracyLog = field(default_factory=AccuracyLog)
+    delta_t: float | None = None
 
     def remember_mode(self, mode: str) -> None:
         """Track the last on / manual modes."""
@@ -271,6 +317,7 @@ class HubManager:
         self._trv_writes: dict[str, float] = {}
         self._trv_commands: dict[str, TrvCommand] = {}
         self._wait_reason: str | None = None
+        self.price_level: str | None = None
         self._store = HubStore(hass, HUB_STORE_VERSION, hub_store_key(entry.entry_id))
         self.presence = PresenceState()
         self.config_version = 0
@@ -390,6 +437,8 @@ class HubManager:
                     "last_on_mode": rt.last_on_mode,
                     "last_manual_mode": rt.last_manual_mode,
                     "override": rt.override.to_dict() if rt.override is not None else None,
+                    "learning": rt.learning.to_dict(),
+                    "accuracy": rt.accuracy.to_list(),
                 }
                 for room_id, rt in self.rooms_rt.items()
                 if self.config.room(room_id) is not None
@@ -419,6 +468,8 @@ class HubManager:
             elif rt.last_on_mode in ("comfort", "eco"):
                 rt.last_manual_mode = rt.last_on_mode
             rt.override = Override.from_dict(raw.get("override"))
+            rt.learning = RoomLearning.from_dict(raw.get("learning"))
+            rt.accuracy = AccuracyLog.from_list(raw.get("accuracy"))
 
     async def async_remove_store(self) -> None:
         """Delete the persisted hub (entry removed)."""
@@ -593,6 +644,101 @@ class HubManager:
             self.presence = PresenceState()
         return settings.holiday_temp if self.config.holiday.active(now_dt) else None
 
+    def _room_state(
+        self,
+        room: Room,
+        rt: RoomRuntime,
+        inputs: _RoomInputs,
+        *,
+        preheat: bool = False,
+        price_level: str | None = None,
+    ) -> RoomState:
+        settings = self.settings
+        return evaluate_room(
+            room,
+            temperature=inputs.temperature,
+            window_open=rt.window.effective,
+            boost_active=inputs.boost_active,
+            was_calling=rt.calling,
+            valve_pct=inputs.valve_pct,
+            boost_delta_c=settings.boost_delta_c,
+            scheduled=rt.scheduled,
+            override=rt.override,
+            house_away=inputs.house_away,
+            away_temp=settings.away_temp,
+            holiday_temp=inputs.holiday_temp,
+            preheat=preheat,
+            price_level=price_level,
+            price_preheat_c=settings.price_preheat_c,
+            price_setback_c=settings.price_setback_c,
+            price_floor_temp=settings.holiday_temp,
+        )
+
+    def _preheat_change(
+        self, room: Room, rt: RoomRuntime, base: RoomState, now: float
+    ) -> float | None:
+        """Return the next comfort change of an auto eco-period room within the pre-heat window."""
+        if room.mode != "auto" or base.effective_mode != "eco" or rt.next_change is None:
+            return None
+        change_ms, mode = rt.next_change
+        if mode != "comfort" or not 0 < change_ms - now <= self.settings.max_preheat_min * 60_000:
+            return None
+        return change_ms
+
+    def _learn(
+        self,
+        room: Room,
+        rt: RoomRuntime,
+        *,
+        state: RoomState,
+        inputs: _RoomInputs,
+        now: float,
+        was_calling: bool,
+        outdoor: float | None,
+        upcoming: float | None,
+    ) -> None:
+        """Feed the heat-up episode and the pre-heat accuracy log of a room."""
+        base_target = (
+            js_round_to(state.target - state.price_adjust_c, 2)
+            if state.target is not None
+            else None
+        )
+        sample = rt.learning.observe(
+            now,
+            temperature=inputs.temperature,
+            target=base_target,
+            calling=state.calling,
+            was_calling=was_calling,
+            outdoor=outdoor,
+        )
+        if sample is not None:
+            _LOGGER.debug(
+                "%s: heating hub learned %.2f °C/h for %s", self.entry.title, sample.rate, room.name
+            )
+            self._schedule_save()
+        entry = rt.accuracy.observe(
+            now,
+            temperature=inputs.temperature,
+            upcoming_change_ms=upcoming,
+            comfort=room.comfort_temp,
+            in_comfort=state.effective_mode == "comfort",
+        )
+        if entry is not None:
+            self._schedule_save()
+
+    def _outdoor_temperature(self, now: float) -> float | None:
+        """Outdoor temperature: the smart manager's source (fresh external, else DPS 26)."""
+        if self.smart is not None:
+            return self.smart.outdoor_with_fallback(now)
+        return _float(self.coordinator.get_value("ambient_temperature"))
+
+    def _price_levels(self) -> dict[int, str] | None:
+        """Price level per UTC hour from the smart manager's hourly prices (None without)."""
+        smart = self.smart
+        if smart is None or not smart.hour_prices:
+            return None
+        return classify_hours(smart.hour_prices, smart.tz)
+
     def _evaluate_schedule(self, room: Room, rt: RoomRuntime, now_dt: datetime) -> None:
         """Scheduled mode and next change of an auto room (None otherwise)."""
         if room.mode != "auto":
@@ -615,6 +761,12 @@ class HubManager:
         due: list[float] = []
         holiday_temp = self._evaluate_house(now_dt, now, due)
         house_away = not self.house_home
+        outdoor = self._outdoor_temperature(now)
+        levels = self._price_levels()
+        self.price_level = level_at(levels, now)
+        price_on = settings.price_aware and self.price_level is not None
+        if settings.price_aware and self.price_level is None and self.config.rooms:
+            warnings.append({"key": "no_price_data"})
         for room in self.config.rooms:
             rt = self.runtime(room.id)
             self._evaluate_schedule(room, rt, now_dt)
@@ -652,23 +804,52 @@ class HubManager:
             elif boost_active:
                 due.append(rt.boost_until_ms)
             known = [value for value in valves.values() if value is not None]
-            state = evaluate_room(
-                room,
+            inputs = _RoomInputs(
                 temperature=temperature,
-                window_open=rt.window.effective,
                 boost_active=boost_active,
-                was_calling=rt.calling,
                 valve_pct=max(known) if known else None,
-                boost_delta_c=settings.boost_delta_c,
-                scheduled=rt.scheduled,
-                override=rt.override,
                 house_away=house_away,
-                away_temp=settings.away_temp,
                 holiday_temp=holiday_temp,
             )
+            base = self._room_state(room, rt, inputs)
+            upcoming = self._preheat_change(room, rt, base, now)
+            delta_t = (
+                temperature - outdoor if temperature is not None and outdoor is not None else None
+            )
+            rt.delta_t = delta_t
+            rate = rt.learning.estimate(delta_t).rate_c_per_h
+            start: float | None = None
+            if upcoming is not None and settings.preheat_enabled and temperature is not None:
+                start = preheat_start_ms(
+                    upcoming,
+                    needed_minutes(room.comfort_temp, temperature, rate),
+                    settings.max_preheat_min,
+                    levels if price_on else None,
+                )
+            preheat = rt.preheat.update(now, upcoming if start is not None else None, start)
+            if start is not None and not preheat and start > now:
+                due.append(start)
+            state = self._room_state(
+                room,
+                rt,
+                inputs,
+                preheat=preheat,
+                price_level=self.price_level if price_on else None,
+            )
+            was_calling = rt.calling
             rt.calling = state.calling
             rt.state = state
             states.append(state)
+            self._learn(
+                room,
+                rt,
+                state=state,
+                inputs=inputs,
+                now=now,
+                was_calling=was_calling,
+                outdoor=outdoor,
+                upcoming=upcoming,
+            )
 
             compensate = room.trv_compensation and sensor is not None
             trv_status: list[dict[str, Any]] = []
@@ -968,7 +1149,86 @@ class HubManager:
             else None,
             "override": self.override_status(rt),
             "use_presence": room.use_presence,
+            "learning": self.learning_status(rt),
+            "preheat": {
+                "active": rt.preheat.active,
+                "start_at": iso_from_ms(rt.preheat.start_ms),
+                "for_change_at": iso_from_ms(rt.preheat.for_change_ms),
+            },
+            "price_adjust_c": state.price_adjust_c,
+            "accuracy": [accuracy_status(entry) for entry in rt.accuracy.entries[-5:]],
+            "entities": {
+                kind: self._entity_id(platform, room_unique_id(self.device_id, room.id, kind))
+                for platform, kind in ROOM_ENTITY_KINDS
+                if kind != "window"
+            },
         }
+
+    @staticmethod
+    def rate_estimate(rt: RoomRuntime) -> RateEstimate:
+        """Learned heat-up rate of a room at its latest indoor - outdoor difference."""
+        return rt.learning.estimate(rt.delta_t)
+
+    @classmethod
+    def learning_status(cls, rt: RoomRuntime) -> dict[str, Any]:
+        """``{rate_c_per_h, samples, confidence}`` of a room's learned heat-up rate."""
+        return cls.rate_estimate(rt).to_dict()
+
+    def _entity_id(self, platform: str, unique_id: str) -> str | None:
+        """Entity id of one of this integration's entities (None when missing / disabled)."""
+        registry = er.async_get(self.hass)
+        entity_id = registry.async_get_entity_id(platform, DOMAIN, unique_id)
+        if entity_id is None:
+            return None
+        entry = registry.async_get(entity_id)
+        return entity_id if entry is not None and entry.disabled_by is None else None
+
+    def house_entities(self) -> dict[str, str | None]:
+        """Entity ids the panel reads history / statistics of (None when missing)."""
+        result: dict[str, str | None] = {}
+        for name, keys in HOUSE_ENTITY_KEYS.items():
+            result[name] = next(
+                (
+                    entity_id
+                    for key in keys
+                    if (entity_id := self._entity_id("sensor", f"{self.device_id}_{key}"))
+                ),
+                None,
+            )
+        return result
+
+    def room_insights(self, room_id: str) -> dict[str, Any]:
+        """``{learning, accuracy}`` of a room (all entries, learned points); raises KeyError."""
+        if self.config.room(room_id) is None:
+            raise KeyError(room_id)
+        rt = self.runtime(room_id)
+        learning = self.learning_status(rt)
+        learning["points"] = [
+            {
+                "at": iso_from_ms(sample.at_ms),
+                "rate_c_per_h": sample.rate,
+                "delta_t": sample.delta_t,
+            }
+            for sample in rt.learning.samples
+        ]
+        return {
+            "learning": learning,
+            "accuracy": [accuracy_status(entry) for entry in rt.accuracy.entries],
+        }
+
+    async def async_reset_learning(self, room_id: str | None = None) -> None:
+        """Forget the learned heat-up rate of one room (None = every room); raises KeyError."""
+        if room_id is not None and self.config.room(room_id) is None:
+            raise KeyError(room_id)
+        for room in self.config.rooms:
+            if room_id is None or room.id == room_id:
+                rt = self.runtime(room.id)
+                rt.learning.reset()
+        _LOGGER.info(
+            "%s: heating hub learning reset (%s)", self.entry.title, room_id or "all rooms"
+        )
+        self._schedule_save()
+        await self.async_evaluate()
 
     @staticmethod
     def override_status(rt: RoomRuntime) -> dict[str, Any] | None:
@@ -1045,6 +1305,8 @@ class HubManager:
                 else None,
             },
             "holiday": self.config.holiday.to_dict(),
+            "price": {"enabled": self.settings.price_aware, "level": self.price_level},
+            "entities": self.house_entities(),
             "config_version": self.config_version,
         }
 

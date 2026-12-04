@@ -7,6 +7,9 @@ once and on every change, at most once per second. When the hub stops (entry unl
 reloaded, Home Assistant stopping) the subscription is closed: an event
 ``{"closed": true, "reason": "hub_stopped"}`` followed by an error result (code
 ``hub_stopped``); the panel subscribes again and re-fetches the configuration.
+
+0.8.0: ``room/insights`` (``{learning, accuracy}`` of a room) and ``learning/reset`` (admin;
+one room or, without ``room_id``, every room).
 """
 
 from __future__ import annotations
@@ -296,6 +299,51 @@ async def ws_holiday_set(
 
 @websocket_api.websocket_command(
     {
+        probatio.Required("type"): f"{PREFIX}/room/insights",
+        probatio.Required("entry_id"): str,
+        probatio.Required("room_id"): str,
+    }
+)
+@callback
+def ws_room_insights(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Learned heat-up rate (with its points) and the full pre-heat accuracy log of a room."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    try:
+        insights = hub.room_insights(msg["room_id"])
+    except KeyError:
+        _room_not_found(connection, msg)
+        return
+    connection.send_result(msg["id"], insights)
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/learning/reset",
+        probatio.Required("entry_id"): str,
+        probatio.Optional("room_id"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_learning_reset(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Forget the learned heat-up rate of a room (no room_id: every room)."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    try:
+        await hub.async_reset_learning(msg.get("room_id"))
+    except KeyError:
+        _room_not_found(connection, msg)
+        return
+    connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command(
+    {
         probatio.Required("type"): f"{PREFIX}/area/suggest",
         probatio.Required("entry_id"): str,
         probatio.Required("area_id"): str,
@@ -391,6 +439,8 @@ HANDLERS: tuple[Handler, ...] = (
     ws_room_mode,
     ws_room_override,
     ws_holiday_set,
+    ws_room_insights,
+    ws_learning_reset,
     ws_area_suggest,
     ws_subscribe,
 )

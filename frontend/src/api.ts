@@ -11,6 +11,7 @@ import {
   type ManualMode,
   type OverrideDuration,
   type Room,
+  type RoomInsights,
   type RoomMode,
   type StatusMessage,
   type UnsubscribeFunc,
@@ -32,13 +33,27 @@ export const normalizeRoom = (room: Room): Room => ({
 
 const SETTINGS_DEFAULTS: Pick<
   HubSettings,
-  "away_temp" | "away_delay_min" | "presence_entities" | "holiday_temp" | "override_default"
+  | "away_temp"
+  | "away_delay_min"
+  | "presence_entities"
+  | "holiday_temp"
+  | "override_default"
+  | "preheat_enabled"
+  | "max_preheat_min"
+  | "price_aware"
+  | "price_preheat_c"
+  | "price_setback_c"
 > = {
   away_temp: 16,
   away_delay_min: 15,
   presence_entities: [],
   holiday_temp: 12,
   override_default: "next_change",
+  preheat_enabled: true,
+  max_preheat_min: 180,
+  price_aware: false,
+  price_preheat_c: 0.5,
+  price_setback_c: 1,
 };
 
 const normalizeConfig = (config: HubConfig): HubConfig => ({
@@ -188,6 +203,33 @@ export const suggestArea = async (
   areaId: string,
 ): Promise<AreaSuggestion> =>
   hass.callWS<AreaSuggestion>({ type: `${P}/area/suggest`, entry_id: entryId, area_id: areaId });
+
+/** Learned heat-up rate and the full pre-heat accuracy log of one room. */
+export const fetchRoomInsights = async (
+  hass: HomeAssistant,
+  entryId: string,
+  roomId: string,
+): Promise<RoomInsights> => {
+  const res = await hass.callWS<Partial<RoomInsights>>({
+    type: `${P}/room/insights`,
+    entry_id: entryId,
+    room_id: roomId,
+  });
+  return { learning: res.learning ?? null, accuracy: res.accuracy ?? [] };
+};
+
+/** Forget the learned heat-up rate of one room, or of every room when roomId is omitted. */
+export const resetLearning = async (
+  hass: HomeAssistant,
+  entryId: string,
+  roomId?: string,
+): Promise<void> => {
+  await hass.callWS({
+    type: `${P}/learning/reset`,
+    entry_id: entryId,
+    ...(roomId === undefined ? {} : { room_id: roomId }),
+  });
+};
 
 /**
  * Status subscription. The backend ends it with an event `{closed: true}` when the hub stops or

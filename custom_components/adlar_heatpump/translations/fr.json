@@ -630,7 +630,8 @@
               "window": "Fenêtre ouverte",
               "away": "Absent",
               "holiday": "Vacances",
-              "override": "Forçage"
+              "override": "Forçage",
+              "preheat": "Préchauffage"
             }
           },
           "boost_until": {
@@ -648,6 +649,9 @@
           },
           "override_until": {
             "name": "Forçage jusqu'à"
+          },
+          "preheat_active": {
+            "name": "Préchauffage actif"
           }
         }
       }
@@ -1206,6 +1210,22 @@
       },
       "hub_valve": {
         "name": "Vanne"
+      },
+      "hub_heat_up_rate": {
+        "name": "Vitesse de chauffe",
+        "state_attributes": {
+          "samples": {
+            "name": "Mesures"
+          },
+          "confidence": {
+            "name": "Fiabilité",
+            "state": {
+              "low": "Faible",
+              "medium": "Moyenne",
+              "high": "Élevée"
+            }
+          }
+        }
       }
     },
     "switch": {

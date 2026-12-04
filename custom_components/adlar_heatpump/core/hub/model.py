@@ -7,6 +7,10 @@ Room ids are passed in by the caller (no randomness here).
 
 0.7.0: room mode ``auto`` (follow the week :class:`~.schedule.Schedule`), ``use_presence``,
 presence / away / holiday / override settings and the house holiday mode.
+
+0.8.0: pre-heat (``preheat_enabled``, ``max_preheat_min``) and price-aware heating
+(``price_aware``, ``price_preheat_c``, ``price_setback_c``) settings; Store v3 keeps each room's
+learned heat-up samples and pre-heat accuracy log in the room runtime.
 """
 
 from __future__ import annotations
@@ -47,7 +51,11 @@ SETTING_RANGES: Final[dict[str, tuple[type, float, float]]] = {
     "away_temp": (float, 5.0, 30.0),
     "away_delay_min": (int, 0, 1440),
     "holiday_temp": (float, 5.0, 30.0),
+    "max_preheat_min": (int, 0, 360),
+    "price_preheat_c": (float, 0.0, 1.0),
+    "price_setback_c": (float, 0.0, 5.0),
 }
+BOOL_SETTINGS: Final = ("preheat_enabled", "price_aware")
 
 
 def _number(name: str, value: Any, kind: type, lo: float, hi: float) -> float | int:
@@ -102,6 +110,11 @@ class HubSettings:
     presence_entities: list[str] = field(default_factory=list)
     holiday_temp: float = 12.0
     override_default: str = "next_change"
+    preheat_enabled: bool = True
+    max_preheat_min: int = 180
+    price_aware: bool = False
+    price_preheat_c: float = 0.5
+    price_setback_c: float = 1.0
 
     def to_dict(self) -> dict[str, Any]:
         """JSON form."""
@@ -128,6 +141,10 @@ class HubSettings:
                 values[key] = value
             elif key == "presence_entities":
                 values[key] = _entity_list(key, value, PRESENCE_DOMAINS)
+            elif key in BOOL_SETTINGS:
+                if not isinstance(value, bool):
+                    raise HubValidationError(key, "must be true or false")
+                values[key] = value
             elif key in SETTING_RANGES:
                 kind, lo, hi = SETTING_RANGES[key]
                 values[key] = _number(key, value, kind, lo, hi)
@@ -262,10 +279,12 @@ class Room:
 
 
 def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
-    """Migrate the hub Store data to the current version (2).
+    """Migrate the hub Store data to the current version (3).
 
     v1 -> v2 (0.7.0): rooms keep their manual mode and get an empty schedule and
     ``use_presence``; the house gets a disabled holiday; room runtime has no overrides.
+    v2 -> v3 (0.8.0): every room runtime starts with no learned samples and an empty pre-heat
+    accuracy log (new settings take their defaults when the configuration is loaded).
     """
     result: dict[str, Any] = dict(data) if isinstance(data, Mapping) else {}
     if old_version < 2:
@@ -280,6 +299,16 @@ def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
         config["rooms"] = rooms
         config.setdefault("holiday", Holiday().to_dict())
         result["config"] = config
+    if old_version < 3:
+        runtimes = result.get("rooms")
+        migrated: dict[str, Any] = {}
+        if isinstance(runtimes, Mapping):
+            for room_id, raw in runtimes.items():
+                runtime = dict(raw) if isinstance(raw, Mapping) else {}
+                runtime.setdefault("learning", {"samples": []})
+                runtime.setdefault("accuracy", [])
+                migrated[str(room_id)] = runtime
+        result["rooms"] = migrated
     return result
 
 

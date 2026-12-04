@@ -1,6 +1,6 @@
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
 import { errorMessage, saveSettings } from "./api";
-import { watchHaElements, type EntityFilter } from "./controls";
+import { renderSwitch, watchHaElements, type EntityFilter } from "./controls";
 import { sharedStyles } from "./styles";
 import type {
   FlowControl,
@@ -11,8 +11,12 @@ import type {
 } from "./types";
 import { fireEvent } from "./util";
 
+type NumberKey = {
+  [K in keyof HubSettings]: HubSettings[K] extends number ? K : never;
+}[keyof HubSettings];
+
 interface NumberField {
-  key: Exclude<keyof HubSettings, "flow_control" | "presence_entities" | "override_default">;
+  key: NumberKey;
   label: string;
   unit: string;
   min: number;
@@ -59,6 +63,15 @@ const AWAY_FIELDS: NumberField[] = [
 
 const HOLIDAY_FIELDS: NumberField[] = [
   { key: "holiday_temp", label: "Holiday temperature", unit: "°C", min: 5, max: 30, step: 0.5, help: "Frost protection target for all rooms while holiday mode is on." },
+];
+
+const PREHEAT_FIELDS: NumberField[] = [
+  { key: "max_preheat_min", label: "Longest pre-heat", unit: "min", min: 0, max: 360, step: 5, help: "Never start heating earlier than this before a comfort period." },
+];
+
+const PRICE_FIELDS: NumberField[] = [
+  { key: "price_preheat_c", label: "Cheap-hour boost", unit: "°C", min: 0, max: 1, step: 0.1, help: "Added to rooms in comfort or pre-heat during cheap hours (never more than 1 °C above comfort)." },
+  { key: "price_setback_c", label: "Expensive-hour setback", unit: "°C", min: 0, max: 5, step: 0.1, help: "Taken off rooms in eco or away during expensive hours (never below 12 °C or the holiday temperature). Comfort periods are never reduced." },
 ];
 
 const GROUPS: { title: string; fields: NumberField[] }[] = [
@@ -231,6 +244,45 @@ export class AdlarHubSettings extends LitElement {
         </fieldset>
 
         <fieldset>
+          <legend>Pre-heat</legend>
+          <div class="toggle">
+            <span id="preheat-label">Pre-heat before comfort periods</span>
+            ${renderSwitch({
+              id: "preheat-enabled",
+              checked: s.preheat_enabled,
+              disabled: !this.isAdmin || this._saving,
+              labelledby: "preheat-label",
+              onChange: (checked) => this._set("preheat_enabled", checked),
+            })}
+          </div>
+          <p class="hint">
+            Rooms in Auto start heating early, using their learned heat-up rate, so they reach the
+            comfort temperature when the comfort period starts.
+          </p>
+          <div class="grid">${PREHEAT_FIELDS.map((f) => this._renderNumber(f))}</div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Electricity price</legend>
+          <div class="toggle">
+            <span id="price-label">Price-aware heating</span>
+            ${renderSwitch({
+              id: "price-aware",
+              checked: s.price_aware,
+              disabled: !this.isAdmin || this._saving,
+              labelledby: "price-label",
+              onChange: (checked) => this._set("price_aware", checked),
+            })}
+          </div>
+          <p class="hint">
+            Uses the electricity prices of the heat pump's price settings: pre-heat may start in a
+            cheaper hour, cheap hours add a little warmth and expensive hours lower eco and away
+            rooms. Inactive while no price data is available.
+          </p>
+          <div class="grid">${PRICE_FIELDS.map((f) => this._renderNumber(f))}</div>
+        </fieldset>
+
+        <fieldset>
           <legend>Holiday</legend>
           <div class="grid">${HOLIDAY_FIELDS.map((f) => this._renderNumber(f))}</div>
         </fieldset>
@@ -308,6 +360,16 @@ export class AdlarHubSettings extends LitElement {
       }
       fieldset > p.hint {
         margin: 0 0 4px;
+      }
+      .toggle {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-block-size: 44px;
+        font-weight: 500;
+      }
+      .toggle + p.hint {
+        margin-block-end: 12px;
       }
       fieldset > adlar-picker {
         margin-block-end: 16px;

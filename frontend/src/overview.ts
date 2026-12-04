@@ -4,6 +4,7 @@ import { live } from "lit/directives/live.js";
 import {
   mdiAccountMultiple,
   mdiAccountOff,
+  mdiChartLine,
   mdiClose,
   mdiFire,
   mdiMinus,
@@ -11,6 +12,9 @@ import {
   mdiPlus,
   mdiRocketLaunch,
   mdiSnowflakeMelt,
+  mdiTrendingDown,
+  mdiTrendingNeutral,
+  mdiTrendingUp,
   mdiWindowOpenVariant,
 } from "@mdi/js";
 import {
@@ -23,12 +27,14 @@ import {
   setRoomMode,
 } from "./api";
 import { renderSwitch, watchHaElements } from "./controls";
+import { preheatText } from "./insights";
 import { sharedStyles } from "./styles";
 import type {
   EffectiveMode,
   HomeAssistant,
   HubConfig,
   HubStatus,
+  PriceLevel,
   Room,
   RoomMode,
   RoomStatus,
@@ -58,6 +64,13 @@ const MODE_LABEL: Record<EffectiveMode, string> = {
   away: "Away",
   holiday: "Holiday",
   override: "Override",
+  preheat: "Pre-heat",
+};
+
+const PRICE: Record<PriceLevel, { label: string; icon: string }> = {
+  cheap: { label: "Cheap", icon: mdiTrendingDown },
+  normal: { label: "Normal", icon: mdiTrendingNeutral },
+  expensive: { label: "Expensive", icon: mdiTrendingUp },
 };
 
 const ROOM_MODES: { mode: RoomMode; label: string }[] = [
@@ -243,6 +256,16 @@ export class AdlarHubOverview extends LitElement {
     </span>`;
   }
 
+  private _renderPrice(): TemplateResult | typeof nothing {
+    const p = this.status?.price;
+    if (!p?.enabled) return nothing;
+    const lvl = p.level ? PRICE[p.level] : null;
+    return html`<span class="chip price ${p.level ?? "unknown"}">
+      ${lvl ? icon(lvl.icon) : nothing}
+      Electricity price: ${lvl ? lvl.label : "unknown"}
+    </span>`;
+  }
+
   private _holiday(): { enabled: boolean; until: string | null } {
     const h = this.status?.holiday ?? this.config.holiday;
     const until = parseTime(h?.until ?? null);
@@ -307,7 +330,7 @@ export class AdlarHubOverview extends LitElement {
             : "Keeps all rooms at the holiday (frost protection) temperature. Leave the end empty to switch it off yourself."}
         </p>
       </div>
-      ${this._renderPresence()}
+      <div class="chips">${this._renderPrice()}${this._renderPresence()}</div>
     </div>`;
   }
 
@@ -387,6 +410,7 @@ export class AdlarHubOverview extends LitElement {
     const canAdjust = this._canAdjust(room, eff);
     const name = rs?.name ?? room.name;
     const editHref = `${this.basePath}/room/${encodeURIComponent(id)}`;
+    const insightsHref = `${editHref}/insights`;
 
     return html`<li class="card room" aria-labelledby=${titleId}>
       <div class="room-head">
@@ -396,6 +420,13 @@ export class AdlarHubOverview extends LitElement {
           ${rs?.calling ? html`<span class="calling">${icon(mdiFire, "Calling for heat")}</span>` : nothing}
           ${rs?.window_open ? html`<span class="window">${icon(mdiWindowOpenVariant, "Window open")}</span>` : nothing}
         </span>
+        <a
+          class="icon-btn insights"
+          href=${insightsHref}
+          aria-label=${`Insights for ${name}`}
+          @click=${(e: MouseEvent) => this._navigateClick(e, insightsHref)}
+          >${icon(mdiChartLine)}</a
+        >
         ${this.isAdmin
           ? html`<a
               class="icon-btn edit"
@@ -494,7 +525,10 @@ export class AdlarHubOverview extends LitElement {
     const id = room.id ?? "";
     const ov = rs?.override ?? null;
     const next = rs?.next_change ?? null;
-    if (!ov && !next) return nothing;
+    const pre = preheatText(this.hass, rs?.preheat);
+    const adj = rs?.price_adjust_c ?? 0;
+    const price = adj && Number.isFinite(adj) ? adj : 0;
+    if (!ov && !next && !pre && !price) return nothing;
     const ovUntil = parseTime(ov?.until);
     const ovWhat =
       ov?.target !== null && ov?.target !== undefined
@@ -530,6 +564,13 @@ export class AdlarHubOverview extends LitElement {
         ? html`<p class="muted">
             ${rs?.scheduled_mode ? html`Schedule: ${MODE_LABEL[rs.scheduled_mode]} · ` : nothing}Next:
             ${MODE_LABEL[next.mode] ?? next.mode} at ${fmtWhen(this.hass, parseTime(next.at))}
+          </p>`
+        : nothing}
+      ${pre ? html`<p class="preheat">${pre}</p>` : nothing}
+      ${price
+        ? html`<p class="muted">
+            Price adjustment ${fmtSigned(this.hass, price)}
+            (${price > 0 ? "cheap hour" : "expensive hour"})
           </p>`
         : nothing}
     </div>`;
@@ -725,12 +766,9 @@ export class AdlarHubOverview extends LitElement {
       .window {
         color: var(--state-icon-color, var(--_accent));
       }
-      .edit {
+      .edit,
+      .insights {
         color: var(--_fg2);
-        margin-inline-start: auto;
-      }
-      .flags + .edit {
-        margin-inline-start: 0;
       }
       .chip {
         font-size: 0.75rem;
@@ -750,6 +788,9 @@ export class AdlarHubOverview extends LitElement {
         background: var(--_heat);
         color: #fff;
       }
+      .chip.mode-preheat {
+        background: color-mix(in srgb, #6250d6 22%, transparent);
+      }
       .chip.mode-window,
       .chip.mode-override {
         background: color-mix(in srgb, var(--_accent) 18%, transparent);
@@ -759,7 +800,23 @@ export class AdlarHubOverview extends LitElement {
       .chip.presence.away {
         background: color-mix(in srgb, var(--_warn) 22%, transparent);
       }
-      .chip.presence {
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .chip.price.cheap {
+        background: color-mix(in srgb, var(--_ok) 20%, transparent);
+      }
+      .chip.price.expensive {
+        background: color-mix(in srgb, var(--_warn) 26%, transparent);
+      }
+      .preheat {
+        color: var(--_fg);
+        font-weight: 500;
+      }
+      .chip.presence,
+      .chip.price {
         display: inline-flex;
         align-items: center;
         gap: 4px;

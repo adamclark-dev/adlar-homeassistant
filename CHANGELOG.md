@@ -4,6 +4,29 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-04
+
+### Added
+
+- Heating hub **learning**: every room learns its heat-up rate (°C/h) from real heat-ups, as a
+  function of the indoor − outdoor temperature difference, with a confidence (low / medium /
+  high). New diagnostic *Heat-up rate* sensor per room; **Reset learning** in the panel.
+- **Pre-heat (optimum start)**: auto rooms start heating before a comfort period so they are
+  warm at its start (effective mode *preheat*, at most the *max pre-heat time* early), with a
+  per-room accuracy log of the last 20 comfort starts. Room climate attribute `preheat_active`.
+- **Price-aware heating** (opt-in): from the hourly electricity prices, cheap hours raise
+  comfort / pre-heating rooms a little and may start pre-heat earlier; expensive hours lower
+  eco / away rooms (never below 12 °C or the holiday temperature). Comfort is never reduced.
+- **Insights** in the panel: room temperature vs target, calling, pre-heat and valve charts
+  (24 h / 7 d), house demand, flow adjustment and heat pump temperatures, daily energy and cost,
+  and every room's learned rate, all from Home Assistant's recorder.
+- Websocket commands `hub/room/insights` and `hub/learning/reset`; status fields for learning,
+  pre-heat, price adjustment, accuracy, price level and the entity ids the panel charts.
+
+### Changed
+
+- Hub storage version 3: rooms start with no learned samples.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

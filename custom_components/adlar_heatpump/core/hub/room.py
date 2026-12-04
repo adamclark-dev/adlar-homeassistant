@@ -9,6 +9,11 @@ presence) -> ``away`` (``min(away_temp, the scheduled / manual target)``, so awa
 room's target); mode ``auto`` -> the scheduled ``comfort`` / ``eco``;
 mode ``comfort`` / ``eco`` -> that temperature. (0.6.0 ranked ``off`` above ``window``; the
 target was None either way.)
+
+0.8.0: ``preheat`` (comfort temperature) replaces the scheduled ``eco`` of an auto room while
+pre-heat runs (:mod:`.preheat`), so it ranks below everything else; a price adjustment
+(:func:`.price.price_adjustment`) is added to the target last and reported as
+``price_adjust_c`` (the effective mode is unchanged).
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from typing import Final
 from ..util.jscompat import js_round_to
 from .model import Room
 from .override import Override
+from .price import price_adjustment
 
 # calling-for-heat hysteresis around the target (°C)
 CALL_START_BELOW: Final = 0.2
@@ -35,6 +41,7 @@ def effective_mode(
     override: bool = False,
     away: bool = False,
     scheduled: str | None = None,
+    preheat: bool = False,
 ) -> str:
     """Effective mode of a room (see the module docstring for the precedence)."""
     if window_open:
@@ -50,7 +57,8 @@ def effective_mode(
     if away:
         return "away"
     if mode == "auto":
-        return scheduled or "eco"
+        scheduled = scheduled or "eco"
+        return "preheat" if preheat and scheduled == "eco" else scheduled
     return mode
 
 
@@ -69,7 +77,7 @@ def room_target(
     ``away`` never raises the target: it is ``away_temp`` capped at the comfort / eco target the
     room would otherwise have (its schedule for ``auto`` rooms, else its manual mode).
     """
-    if mode == "comfort":
+    if mode in ("comfort", "preheat"):
         return room.comfort_temp
     if mode == "eco":
         return room.eco_temp
@@ -158,6 +166,7 @@ class RoomState:
     deficit: float | None
     valve_pct: float | None
     weight: float
+    price_adjust_c: float = 0.0
 
     @property
     def heated(self) -> bool:
@@ -179,11 +188,18 @@ def evaluate_room(
     house_away: bool = False,
     away_temp: float | None = None,
     holiday_temp: float | None = None,
+    preheat: bool = False,
+    price_level: str | None = None,
+    price_preheat_c: float = 0.0,
+    price_setback_c: float = 0.0,
+    price_floor_temp: float = 0.0,
 ) -> RoomState:
     """Evaluate the effective mode, target and calling state of a room.
 
     ``scheduled`` is the schedule's mode (``auto`` rooms), ``holiday_temp`` is set while the
-    house is on holiday, ``house_away`` while presence says nobody is home.
+    house is on holiday, ``house_away`` while presence says nobody is home, ``preheat`` while
+    pre-heat runs, ``price_level`` (cheap / normal / expensive) when price-aware heating is on;
+    ``price_floor_temp`` is the holiday temperature setting (setback floor).
     """
     mode = effective_mode(
         room.mode,
@@ -193,6 +209,7 @@ def evaluate_room(
         override=override is not None,
         away=house_away and room.use_presence and away_temp is not None,
         scheduled=scheduled,
+        preheat=preheat,
     )
     target = room_target(
         room,
@@ -203,6 +220,17 @@ def evaluate_room(
         holiday_temp=holiday_temp,
         scheduled=scheduled,
     )
+    adjust = price_adjustment(
+        mode,
+        target,
+        level=price_level,
+        comfort_temp=room.comfort_temp,
+        preheat_c=price_preheat_c,
+        setback_c=price_setback_c,
+        holiday_temp=price_floor_temp,
+    )
+    if target is not None and adjust:
+        target = js_round_to(target + adjust, 2)
     return RoomState(
         room_id=room.id,
         temperature=temperature,
@@ -212,4 +240,5 @@ def evaluate_room(
         deficit=room_deficit(temperature, target),
         valve_pct=valve_pct,
         weight=room.weight,
+        price_adjust_c=adjust,
     )

@@ -1,0 +1,1143 @@
+// Insights views: per-room history, learned heat-up rate and pre-heat accuracy
+// (/room/<id>/insights) and the house view (/insights). Data comes from HA's recorder.
+
+import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { mdiArrowLeft, mdiChartLine } from "@mdi/js";
+import { errorMessage, fetchRoomInsights, resetLearning } from "./api";
+import type { ChartBand, ChartSeries } from "./chart";
+import "./chart";
+import {
+  DAY_MS,
+  HOUR_MS,
+  attributePoints,
+  dailyFromStatistics,
+  dailyMaxFromHistory,
+  daySlots,
+  fetchHistory,
+  fetchStatistics,
+  intervals,
+  statePoints,
+  type ChartPoint,
+  type DayValue,
+  type Interval,
+} from "./recorder";
+import { sharedStyles } from "./styles";
+import type {
+  AccuracyEntry,
+  HistoryResult,
+  HistoryState,
+  HomeAssistant,
+  HubConfig,
+  HubStatus,
+  LearningConfidence,
+  PreheatStatus,
+  RoomInsights,
+  RoomLearning,
+  RoomStatus,
+} from "./types";
+import {
+  entityName,
+  fireEvent,
+  fmtCost,
+  fmtNum,
+  fmtTemp,
+  fmtTime,
+  fmtWhen,
+  icon,
+  locale,
+  parseTime,
+  tempUnit,
+} from "./util";
+
+type Range = "24h" | "7d";
+const RANGES: { value: Range; label: string; ms: number; tableStep: number }[] = [
+  { value: "24h", label: "24 hours", ms: DAY_MS, tableStep: HOUR_MS },
+  { value: "7d", label: "7 days", ms: 7 * DAY_MS, tableStep: 6 * HOUR_MS },
+];
+const DAY_RANGES = [7, 30] as const;
+type Days = (typeof DAY_RANGES)[number];
+
+const REFRESH_MS = 5 * 60e3;
+
+const CONFIDENCE: Record<LearningConfidence, { label: string; help: string }> = {
+  low: {
+    label: "Low",
+    help: "Fewer than 3 heat-ups measured yet; pre-heat uses the default 1.0 °C per hour.",
+  },
+  medium: { label: "Medium", help: "Learned from 3 to 9 heat-ups." },
+  high: { label: "High", help: "Learned from 10 or more heat-ups." },
+};
+
+const rangeOf = (r: Range): (typeof RANGES)[number] => RANGES.find((x) => x.value === r) ?? RANGES[0]!;
+
+const isOn = (row: HistoryState): boolean => row.s === "on";
+const isHeating = (row: HistoryState): boolean => row.a?.hvac_action === "heating";
+const isPreheat = (row: HistoryState): boolean =>
+  row.a?.preheat_active === true || row.a?.effective_mode === "preheat";
+
+export const accuracyText = (e: AccuracyEntry): string => {
+  const m = e.minutes_late;
+  if (m === null || m === undefined || !Number.isFinite(m)) return "Not reached within 2 hours";
+  const r = Math.round(m);
+  if (r === 0) return "On time";
+  return r > 0 ? `${r} min late` : `${-r} min early`;
+};
+
+export const rateText = (hass: HomeAssistant, l: RoomLearning | null | undefined): string =>
+  l?.rate_c_per_h === null || l?.rate_c_per_h === undefined
+    ? "—"
+    : `${fmtNum(hass, l.rate_c_per_h, 1)} °C/h`;
+
+export const preheatText = (hass: HomeAssistant, p: PreheatStatus | null | undefined): string => {
+  const start = parseTime(p?.start_at);
+  const target = parseTime(p?.for_change_at);
+  if (p?.active) {
+    return target ? `Pre-heating for comfort at ${fmtWhen(hass, target)}` : "Pre-heating now";
+  }
+  if (start && target) {
+    return `Pre-heat from ${fmtWhen(hass, start)} for comfort at ${fmtWhen(hass, target)}`;
+  }
+  return "";
+};
+
+/** Segmented single-choice control (radio group), used as the view's filter row. */
+const renderSegments = <T extends string | number>(
+  name: string,
+  legend: string,
+  options: { value: T; label: string }[],
+  current: T,
+  onChange: (v: T) => void,
+): TemplateResult => html`<fieldset class="segments">
+  <legend class="seg-legend">${legend}</legend>
+  <div class="seg-row">
+    ${options.map(
+      (o) => html`<label class="seg">
+        <input
+          type="radio"
+          name=${name}
+          .checked=${o.value === current}
+          @change=${() => onChange(o.value)}
+        />
+        <span>${o.label}</span>
+      </label>`,
+    )}
+  </div>
+</fieldset>`;
+
+const insightStyles = css`
+  :host {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    container-type: inline-size;
+  }
+  h2 {
+    font-size: 1.25rem;
+  }
+  .card > h2,
+  .card > h3 {
+    margin-block-end: 8px;
+  }
+  .page-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .page-head a {
+    color: var(--_fg2);
+  }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    align-items: flex-end;
+  }
+  .segments {
+    border: none;
+    padding: 0;
+    margin: 0;
+  }
+  .seg-legend {
+    padding: 0;
+    font-size: 0.875rem;
+    color: var(--_fg2);
+    font-weight: 400;
+    margin-block-end: 4px;
+  }
+  .seg-row {
+    display: inline-flex;
+    border: 1px solid var(--_divider);
+    border-radius: 20px;
+    overflow: hidden;
+  }
+  .seg {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+  }
+  .seg input {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    opacity: 0;
+    margin: 0;
+    cursor: pointer;
+  }
+  .seg span {
+    padding: 0.45em 1em;
+    min-block-size: 40px;
+    display: inline-flex;
+    align-items: center;
+    font-size: 0.875rem;
+  }
+  .seg + .seg span {
+    border-inline-start: 1px solid var(--_divider);
+  }
+  .seg input:checked + span {
+    background: var(--_accent);
+    color: var(--_on-accent);
+  }
+  .seg input:focus-visible + span {
+    outline: 3px solid var(--_focus);
+    outline-offset: -3px;
+  }
+  .charts {
+    display: grid;
+    gap: 16px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @container (min-width: 900px) {
+    .charts.two {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .note {
+    margin: 0;
+    font-size: 0.875rem;
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    gap: 12px;
+    margin: 0 0 12px;
+  }
+  .tiles div {
+    min-inline-size: 0;
+  }
+  .tiles dt {
+    color: var(--_fg2);
+    font-size: 0.875rem;
+  }
+  .tiles dd {
+    margin: 0;
+    font-size: 1.5rem;
+    font-weight: 500;
+  }
+  .table-wrap {
+    overflow: auto;
+    border: 1px solid var(--_divider);
+    border-radius: 8px;
+  }
+  table {
+    border-collapse: separate;
+    border-spacing: 0;
+    inline-size: 100%;
+    font-size: 0.875rem;
+  }
+  caption {
+    text-align: start;
+    padding: 8px 10px;
+    color: var(--_fg2);
+  }
+  th,
+  td {
+    text-align: start;
+    padding: 8px 10px;
+    border-block-end: 1px solid var(--_divider);
+    white-space: nowrap;
+  }
+  td.num,
+  th.num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+  thead th {
+    font-weight: 500;
+    color: var(--_fg2);
+  }
+  tbody th {
+    font-weight: 500;
+  }
+  tbody th a {
+    color: var(--_accent);
+  }
+  .points {
+    margin-block-start: 12px;
+  }
+  .points summary {
+    cursor: pointer;
+    min-block-size: 32px;
+    font-weight: 500;
+  }
+  .row-actions {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-block-start: 12px;
+  }
+  .row-actions p {
+    margin: 0;
+  }
+`;
+
+/** Shared plumbing for both views: keyed loads, periodic refresh, navigation. */
+abstract class InsightsBase extends LitElement {
+  declare hass: HomeAssistant;
+  declare entryId: string;
+  declare config: HubConfig;
+  declare status: HubStatus | null;
+  declare isAdmin: boolean;
+  declare basePath: string;
+
+  private _key = "";
+  private _timer: ReturnType<typeof setInterval> | undefined;
+  protected _seq = 0;
+
+  constructor() {
+    super();
+    this.status = null;
+    this.isAdmin = false;
+    this.basePath = "";
+  }
+
+  /** What the loaded data depends on; a change triggers a reload. */
+  protected abstract _loadKey(): string;
+  protected abstract _load(): Promise<void>;
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this._timer = setInterval(() => {
+      if (this._key && document.visibilityState === "visible") void this._load();
+    }, REFRESH_MS);
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    clearInterval(this._timer);
+    this._timer = undefined;
+    this._key = "";
+  }
+
+  protected override updated(): void {
+    if (!this.hass) return;
+    const key = this._loadKey();
+    if (key && key !== this._key) {
+      this._key = key;
+      void this._load();
+    }
+  }
+
+  protected get _dark(): boolean {
+    return this.hass.themes?.darkMode ?? false;
+  }
+
+  protected _nav(e: MouseEvent, href: string): void {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+      return;
+    }
+    e.preventDefault();
+    fireEvent(this, "hub-navigate", { path: href });
+  }
+
+  protected _tempFmt = (v: number | null): string => fmtTemp(this.hass, v);
+  protected _pctFmt = (v: number | null): string => fmtNum(this.hass, v, 0, "%");
+}
+
+interface RoomHistory {
+  start: number;
+  end: number;
+  temp: ChartPoint[];
+  target: ChartPoint[];
+  calling: Interval[];
+  preheat: Interval[];
+  valve: ChartPoint[] | null;
+}
+
+export class AdlarRoomInsights extends InsightsBase {
+  declare roomId: string;
+  declare private _range: Range;
+  declare private _hist: RoomHistory | null;
+  declare private _loading: boolean;
+  declare private _histError: string;
+  declare private _insights: RoomInsights | null;
+  declare private _resetting: boolean;
+
+  static override properties = {
+    hass: { attribute: false },
+    entryId: { attribute: false },
+    config: { attribute: false },
+    status: { attribute: false },
+    isAdmin: { attribute: false },
+    basePath: { attribute: false },
+    roomId: { attribute: false },
+    _range: { state: true },
+    _hist: { state: true },
+    _loading: { state: true },
+    _histError: { state: true },
+    _insights: { state: true },
+    _resetting: { state: true },
+  };
+
+  private _insightsFor = "";
+
+  constructor() {
+    super();
+    this.roomId = "";
+    this._range = "24h";
+    this._hist = null;
+    this._loading = false;
+    this._histError = "";
+    this._insights = null;
+    this._resetting = false;
+  }
+
+  private get _rs(): RoomStatus | undefined {
+    return this.status?.rooms.find((r) => r.id === this.roomId);
+  }
+
+  protected override willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has("roomId") && this._insightsFor !== this.roomId) {
+      this._hist = null;
+      this._insights = null;
+    }
+  }
+
+  protected override updated(): void {
+    super.updated();
+    if (this.hass && this.roomId && this._insightsFor !== this.roomId) {
+      this._insightsFor = this.roomId;
+      void this._loadInsights();
+    }
+  }
+
+  protected _loadKey(): string {
+    const e = this._rs?.entities;
+    if (!this.roomId || !this.status) return "";
+    return [this.roomId, this._range, e?.climate, e?.valve, e?.calling].join("|");
+  }
+
+  private async _loadInsights(): Promise<void> {
+    const roomId = this.roomId;
+    try {
+      const res = await fetchRoomInsights(this.hass, this.entryId, roomId);
+      if (roomId === this.roomId) this._insights = res;
+    } catch {
+      // Fall back to the learning summary and last 5 entries carried in the status.
+      if (roomId === this.roomId) this._insights = null;
+    }
+  }
+
+  protected async _load(): Promise<void> {
+    const rs = this._rs;
+    const ents = rs?.entities;
+    const seq = ++this._seq;
+    const r = rangeOf(this._range);
+    const end = Date.now();
+    const start = end - r.ms;
+    const climate = ents?.climate ?? null;
+    const valve = ents?.valve ?? null;
+    const calling = ents?.calling ?? null;
+    if (!climate && !valve) {
+      this._hist = null;
+      this._loading = false;
+      return;
+    }
+    this._loading = true;
+    try {
+      const [clim, sens] = await Promise.all([
+        climate
+          ? fetchHistory(this.hass, [climate], new Date(start), new Date(end), true)
+          : Promise.resolve<HistoryResult>({}),
+        fetchHistory(
+          this.hass,
+          [valve, calling].filter((x): x is string => !!x),
+          new Date(start),
+          new Date(end),
+          false,
+        ),
+      ]);
+      if (seq !== this._seq) return;
+      const climRows = climate ? clim[climate] : undefined;
+      this._hist = {
+        start,
+        end,
+        temp: attributePoints(climRows, "current_temperature", start),
+        target: attributePoints(climRows, "temperature", start),
+        calling: calling
+          ? intervals(sens[calling], isOn, start, end)
+          : intervals(climRows, isHeating, start, end),
+        preheat: intervals(climRows, isPreheat, start, end),
+        valve: valve ? statePoints(sens[valve], start) : null,
+      };
+      this._histError = "";
+    } catch (err) {
+      if (seq === this._seq) this._histError = errorMessage(err);
+    } finally {
+      if (seq === this._seq) this._loading = false;
+    }
+  }
+
+  private async _reset(): Promise<void> {
+    const dlg = this.renderRoot.querySelector<HTMLDialogElement>("#confirm-reset");
+    dlg?.close();
+    this._resetting = true;
+    try {
+      await resetLearning(this.hass, this.entryId, this.roomId);
+      await this._loadInsights();
+    } catch (err) {
+      fireEvent(this, "hub-error", { message: errorMessage(err) });
+    } finally {
+      this._resetting = false;
+    }
+  }
+
+  private _renderCharts(name: string): TemplateResult {
+    const h = this._hist;
+    const ents = this._rs?.entities;
+    const r = rangeOf(this._range);
+    if (!ents?.climate && !ents?.valve) {
+      return html`<p class="note muted">
+        History is not available for this room yet (no room entities reported by the hub).
+      </p>`;
+    }
+    if (this._histError) {
+      return html`<p class="note muted">History could not be loaded: ${this._histError}</p>`;
+    }
+    const start = h?.start ?? Date.now() - r.ms;
+    const end = h?.end ?? Date.now();
+    const series: ChartSeries[] = [
+      { key: "temp", label: "Temperature", slot: 1, points: h?.temp ?? [] },
+      { key: "target", label: "Target", slot: 2, points: h?.target ?? [], step: true },
+    ];
+    const bands: ChartBand[] = [
+      { key: "calling", label: "Calling for heat", tone: "neutral", intervals: h?.calling ?? [] },
+      { key: "preheat", label: "Pre-heat", tone: "violet", intervals: h?.preheat ?? [] },
+    ];
+    const lc = locale(this.hass);
+    return html`<div class="charts">
+      ${ents.climate
+        ? html`<adlar-time-chart
+            class="card"
+            heading="Temperature and target"
+            description=${`Line chart of the temperature in ${name} and its target over the last ${r.label}. Shaded where the room called for heat (grey) or pre-heated (violet).`}
+            .unit=${tempUnit(this.hass)}
+            .locale=${lc}
+            ?dark=${this._dark}
+            ?loading=${this._loading}
+            .start=${start}
+            .end=${end}
+            .series=${series}
+            .bands=${bands}
+            .tableStep=${r.tableStep}
+            .format=${this._tempFmt}
+          ></adlar-time-chart>`
+        : nothing}
+      ${ents.valve
+        ? html`<adlar-time-chart
+            class="card"
+            heading="Valve opening"
+            description=${`Area chart of the most-open radiator valve in ${name} over the last ${r.label}, 0 to 100 percent.`}
+            unit="%"
+            .locale=${lc}
+            ?dark=${this._dark}
+            ?loading=${this._loading}
+            .start=${start}
+            .end=${end}
+            .series=${[{ key: "valve", label: "Valve", slot: 1, points: h?.valve ?? [], area: true }]}
+            .domain=${[0, 100]}
+            .tableStep=${r.tableStep}
+            .format=${this._pctFmt}
+          ></adlar-time-chart>`
+        : nothing}
+    </div>`;
+  }
+
+  private _renderLearning(rs: RoomStatus | undefined, name: string): TemplateResult {
+    const learning = this._insights?.learning ?? rs?.learning ?? null;
+    const conf = learning ? CONFIDENCE[learning.confidence] : null;
+    const pre = preheatText(this.hass, rs?.preheat);
+    const enabled = this.config.settings.preheat_enabled;
+    return html`<section class="card" aria-labelledby="learn-title">
+      <h2 id="learn-title">Heat-up rate and pre-heat</h2>
+      <dl class="tiles">
+        <div><dt>Heat-up rate</dt><dd>${rateText(this.hass, learning)}</dd></div>
+        <div><dt>Confidence</dt><dd>${conf?.label ?? "—"}</dd></div>
+        <div><dt>Heat-ups measured</dt><dd>${learning ? learning.samples : "—"}</dd></div>
+      </dl>
+      <p class="note muted">
+        ${conf ? conf.help : "Nothing learned yet."} The rate is how fast ${name} warms while
+        calling for heat, adjusted for the outdoor temperature.
+      </p>
+      <p class="note">
+        ${enabled
+          ? pre || "No pre-heat planned before the next comfort period."
+          : "Pre-heat is switched off in Settings."}
+      </p>
+      ${this._renderPoints(learning)}
+      ${this.isAdmin
+        ? html`<div class="row-actions">
+            <button
+              class="btn danger"
+              type="button"
+              ?disabled=${this._resetting}
+              @click=${() =>
+                this.renderRoot.querySelector<HTMLDialogElement>("#confirm-reset")?.showModal()}
+            >
+              ${this._resetting ? "Resetting…" : "Reset learning"}
+            </button>
+          </div>
+          <dialog id="confirm-reset" aria-labelledby="reset-title" aria-describedby="reset-desc">
+            <h1 id="reset-title">Reset learning for ${name}?</h1>
+            <p id="reset-desc">
+              The learned heat-up rate is forgotten and pre-heat uses the default rate until the
+              room has been measured again.
+            </p>
+            <div class="actions">
+              <button class="btn" type="button" autofocus @click=${() =>
+                this.renderRoot.querySelector<HTMLDialogElement>("#confirm-reset")?.close()}>
+                Cancel
+              </button>
+              <button class="btn danger" type="button" @click=${() => void this._reset()}>
+                Reset learning
+              </button>
+            </div>
+          </dialog>`
+        : nothing}
+    </section>`;
+  }
+
+  /** The measured heat-ups behind the rate (room/insights only), newest first. */
+  private _renderPoints(learning: RoomLearning | null): TemplateResult | typeof nothing {
+    const pts = [...(learning?.points ?? [])].sort(
+      (a, b) => (parseTime(b.at)?.getTime() ?? 0) - (parseTime(a.at)?.getTime() ?? 0),
+    );
+    if (!pts.length) return nothing;
+    return html`<details class="points">
+      <summary>Measured heat-ups (${pts.length})</summary>
+      <div class="table-wrap" role="region" tabindex="0" aria-labelledby="pts-caption">
+        <table>
+          <caption id="pts-caption">
+            Each heat-up's rate and the indoor-outdoor difference when it started; colder weather
+            (a larger difference) usually means a slower rate.
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Started</th>
+              <th scope="col" class="num">Indoor − outdoor</th>
+              <th scope="col" class="num">Rate</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${pts.map(
+              (p) => html`<tr>
+                <th scope="row">${fmtWhen(this.hass, parseTime(p.at))}</th>
+                <td class="num">${fmtNum(this.hass, p.delta_t, 1, "K")}</td>
+                <td class="num">${fmtNum(this.hass, p.rate_c_per_h, 2)} °C/h</td>
+              </tr>`,
+            )}
+          </tbody>
+        </table>
+      </div>
+    </details>`;
+  }
+
+  private _renderAccuracy(rs: RoomStatus | undefined): TemplateResult {
+    const list = [...(this._insights?.accuracy ?? rs?.accuracy ?? [])].sort(
+      (a, b) => (parseTime(b.change_at)?.getTime() ?? 0) - (parseTime(a.change_at)?.getTime() ?? 0),
+    );
+    return html`<section class="card" aria-labelledby="acc-title">
+      <h2 id="acc-title">Pre-heat accuracy</h2>
+      ${list.length
+        ? html`<div class="table-wrap" role="region" tabindex="0" aria-labelledby="acc-caption">
+            <table>
+              <caption id="acc-caption">
+                Was the room at its comfort temperature when each comfort period started? Newest first.
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Comfort period started</th>
+                  <th scope="col">Comfort reached</th>
+                  <th scope="col">Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${list.map((e) => {
+                  const reached = parseTime(e.reached_at);
+                  return html`<tr>
+                    <th scope="row">${fmtWhen(this.hass, parseTime(e.change_at))}</th>
+                    <td>${reached ? fmtTime(this.hass, reached) : "—"}</td>
+                    <td>${accuracyText(e)}</td>
+                  </tr>`;
+                })}
+              </tbody>
+            </table>
+          </div>`
+        : html`<p class="note muted">
+            Nothing recorded yet. An entry is added each time a comfort period starts.
+          </p>`}
+    </section>`;
+  }
+
+  protected override render(): TemplateResult {
+    const room = this.config.rooms.find((r) => r.id === this.roomId);
+    const rs = this._rs;
+    const back = `${this.basePath}/insights`;
+    if (!room) {
+      return html`<div class="card">
+        <h2>Room not found</h2>
+        <p class="muted">This room no longer exists.</p>
+      </div>`;
+    }
+    const name = rs?.name ?? room.name;
+    return html`
+      <div class="page-head">
+        <a class="icon-btn" href=${back} aria-label="Back to insights" @click=${(e: MouseEvent) => this._nav(e, back)}
+          >${icon(mdiArrowLeft)}</a
+        >
+        <h2>${name}: insights</h2>
+      </div>
+      <div class="filters">
+        ${renderSegments("room-range", "Period", RANGES, this._range, (v) => (this._range = v))}
+      </div>
+      ${this._renderCharts(name)}
+      ${this._renderLearning(rs, name)}
+      ${this._renderAccuracy(rs)}
+    `;
+  }
+
+  static override styles = [sharedStyles, insightStyles];
+}
+
+interface HouseHistory {
+  start: number;
+  end: number;
+  demand: ChartPoint[];
+  adjustment: ChartPoint[];
+  flow: ChartPoint[];
+  ret: ChartPoint[];
+  outdoor: ChartPoint[];
+}
+
+interface Daily {
+  energy: DayValue[] | null;
+  cost: DayValue[] | null;
+}
+
+export class AdlarHubInsights extends InsightsBase {
+  declare private _range: Range;
+  declare private _days: Days;
+  declare private _hist: HouseHistory | null;
+  declare private _daily: Daily | null;
+  declare private _loading: boolean;
+  declare private _dailyLoading: boolean;
+  declare private _histError: string;
+  declare private _dailyError: string;
+  declare private _resetting: boolean;
+
+  static override properties = {
+    hass: { attribute: false },
+    entryId: { attribute: false },
+    config: { attribute: false },
+    status: { attribute: false },
+    isAdmin: { attribute: false },
+    basePath: { attribute: false },
+    _range: { state: true },
+    _days: { state: true },
+    _hist: { state: true },
+    _daily: { state: true },
+    _loading: { state: true },
+    _dailyLoading: { state: true },
+    _histError: { state: true },
+    _dailyError: { state: true },
+    _resetting: { state: true },
+  };
+
+  private _dailySeq = 0;
+  private _dailyKey = "";
+
+  constructor() {
+    super();
+    this._range = "24h";
+    this._days = 7;
+    this._hist = null;
+    this._daily = null;
+    this._loading = false;
+    this._dailyLoading = false;
+    this._histError = "";
+    this._dailyError = "";
+    this._resetting = false;
+  }
+
+  protected _loadKey(): string {
+    if (!this.status) return "";
+    const e = this.status.entities;
+    return [
+      this._range,
+      e?.demand,
+      e?.flow_adjustment,
+      e?.flow_temp,
+      e?.return_temp,
+      e?.outdoor_temp,
+    ].join("|");
+  }
+
+  protected override updated(): void {
+    super.updated();
+    if (!this.hass || !this.status) return;
+    const e = this.status.entities;
+    const key = [this._days, e?.energy_today, e?.cost_today].join("|");
+    if (key !== this._dailyKey) {
+      this._dailyKey = key;
+      void this._loadDaily();
+    }
+  }
+
+  protected async _load(): Promise<void> {
+    const e = this.status?.entities;
+    const seq = ++this._seq;
+    const r = rangeOf(this._range);
+    const end = Date.now();
+    const start = end - r.ms;
+    const ids = [e?.demand, e?.flow_adjustment, e?.flow_temp, e?.return_temp, e?.outdoor_temp].filter(
+      (x): x is string => !!x,
+    );
+    if (!ids.length) {
+      this._hist = null;
+      return;
+    }
+    this._loading = true;
+    try {
+      const res = await fetchHistory(this.hass, ids, new Date(start), new Date(end), false);
+      if (seq !== this._seq) return;
+      const pts = (id: string | null | undefined): ChartPoint[] => (id ? statePoints(res[id], start) : []);
+      this._hist = {
+        start,
+        end,
+        demand: pts(e?.demand),
+        adjustment: pts(e?.flow_adjustment),
+        flow: pts(e?.flow_temp),
+        ret: pts(e?.return_temp),
+        outdoor: pts(e?.outdoor_temp),
+      };
+      this._histError = "";
+    } catch (err) {
+      if (seq === this._seq) this._histError = errorMessage(err);
+    } finally {
+      if (seq === this._seq) this._loading = false;
+    }
+  }
+
+  /** Daily energy and cost: long-term statistics, else the daily maximum from history. */
+  private async _loadDaily(): Promise<void> {
+    const e = this.status?.entities;
+    const seq = ++this._dailySeq;
+    const days = this._days;
+    const now = new Date();
+    const slots = daySlots(days, now);
+    const start = new Date(slots[0]!.t);
+    const ids = [e?.energy_today, e?.cost_today].filter((x): x is string => !!x);
+    if (!ids.length) {
+      this._daily = null;
+      return;
+    }
+    this._dailyLoading = true;
+    try {
+      const stats = await fetchStatistics(this.hass, ids, start, now, "day", ["change", "max"]);
+      const missing = ids.filter((id) => !stats[id]?.length);
+      const hist: HistoryResult = missing.length
+        ? await fetchHistory(this.hass, missing, start, now, false)
+        : {};
+      if (seq !== this._dailySeq) return;
+      const daily = (id: string | null | undefined): DayValue[] | null =>
+        !id ? null : stats[id]?.length ? dailyFromStatistics(slots, stats[id]) : dailyMaxFromHistory(slots, hist[id]);
+      this._daily = { energy: daily(e?.energy_today), cost: daily(e?.cost_today) };
+      this._dailyError = "";
+    } catch (err) {
+      if (seq === this._dailySeq) this._dailyError = errorMessage(err);
+    } finally {
+      if (seq === this._dailySeq) this._dailyLoading = false;
+    }
+  }
+
+  private async _resetAll(): Promise<void> {
+    this.renderRoot.querySelector<HTMLDialogElement>("#confirm-reset-all")?.close();
+    this._resetting = true;
+    try {
+      await resetLearning(this.hass, this.entryId);
+    } catch (err) {
+      fireEvent(this, "hub-error", { message: errorMessage(err) });
+    } finally {
+      this._resetting = false;
+    }
+  }
+
+  private _unitOf(id: string | null | undefined, fallback: string): string {
+    const u = id ? this.hass.states[id]?.attributes.unit_of_measurement : undefined;
+    return typeof u === "string" && u ? u : fallback;
+  }
+
+  private _renderTrends(): TemplateResult {
+    const e = this.status?.entities;
+    const r = rangeOf(this._range);
+    const h = this._hist;
+    const start = h?.start ?? Date.now() - r.ms;
+    const end = h?.end ?? Date.now();
+    const lc = locale(this.hass);
+    const unit = tempUnit(this.hass);
+    const missing = (label: string) =>
+      html`<div class="card"><h3>${label}</h3><p class="note muted">No sensor for this yet.</p></div>`;
+    if (this._histError) {
+      return html`<p class="note muted">History could not be loaded: ${this._histError}</p>`;
+    }
+    const hpSeries: ChartSeries[] = [];
+    if (e?.flow_temp) hpSeries.push({ key: "flow", label: "Flow", slot: 2, points: h?.flow ?? [] });
+    if (e?.return_temp) hpSeries.push({ key: "return", label: "Return", slot: 1, points: h?.ret ?? [] });
+    if (e?.outdoor_temp) {
+      hpSeries.push({ key: "outdoor", label: "Outdoor", slot: 3, points: h?.outdoor ?? [] });
+    }
+    return html`<div class="charts two">
+      ${e?.demand
+        ? html`<adlar-time-chart
+            class="card"
+            heading="House heat demand"
+            description=${`Area chart of the house heat demand over the last ${r.label}, 0 to 100 percent.`}
+            unit="%"
+            .locale=${lc}
+            ?dark=${this._dark}
+            ?loading=${this._loading}
+            .start=${start}
+            .end=${end}
+            .series=${[{ key: "demand", label: "Demand", slot: 1, points: h?.demand ?? [], area: true }]}
+            .domain=${[0, 100]}
+            .tableStep=${r.tableStep}
+            .format=${this._pctFmt}
+          ></adlar-time-chart>`
+        : missing("House heat demand")}
+      ${e?.flow_adjustment
+        ? html`<adlar-time-chart
+            class="card"
+            heading="Flow temperature adjustment"
+            description=${`Step chart of the hub's adjustment to the heat pump flow setpoint over the last ${r.label}; above zero raises the flow temperature.`}
+            .unit=${unit}
+            .locale=${lc}
+            ?dark=${this._dark}
+            ?loading=${this._loading}
+            zeroLine
+            .start=${start}
+            .end=${end}
+            .series=${[{ key: "adj", label: "Adjustment", slot: 1, points: h?.adjustment ?? [], step: true }]}
+            .tableStep=${r.tableStep}
+            .format=${this._tempFmt}
+          ></adlar-time-chart>`
+        : missing("Flow temperature adjustment")}
+    </div>
+    ${hpSeries.length
+      ? html`<adlar-time-chart
+          class="card"
+          heading="Heat pump temperatures"
+          description=${`Line chart of the heat pump ${hpSeries.map((s) => s.label.toLowerCase()).join(", ")} temperatures over the last ${r.label}.`}
+          .unit=${unit}
+          .locale=${lc}
+          ?dark=${this._dark}
+          ?loading=${this._loading}
+          .start=${start}
+          .end=${end}
+          .series=${hpSeries}
+          .tableStep=${r.tableStep}
+          .format=${this._tempFmt}
+        ></adlar-time-chart>`
+      : missing("Heat pump temperatures")}`;
+  }
+
+  private _renderDaily(): TemplateResult {
+    const e = this.status?.entities;
+    const d = this._daily;
+    const lc = locale(this.hass);
+    const slots = daySlots(this._days);
+    const energyUnit = this._unitOf(e?.energy_today, "kWh");
+    if (this._dailyError) {
+      return html`<p class="note muted">Daily totals could not be loaded: ${this._dailyError}</p>`;
+    }
+    const missing = (label: string) =>
+      html`<div class="card"><h3>${label}</h3><p class="note muted">No sensor for this yet.</p></div>`;
+    return html`<div class="charts two">
+      ${e?.energy_today
+        ? html`<adlar-bar-chart
+            class="card"
+            heading="Energy per day"
+            description=${`Column chart of the heat pump's energy use per day over the last ${this._days} days, in ${energyUnit}.`}
+            .unit=${energyUnit}
+            .locale=${lc}
+            ?dark=${this._dark}
+            ?loading=${this._dailyLoading}
+            .bars=${d?.energy ?? slots}
+            .format=${(v: number | null) => fmtNum(this.hass, v, 1, energyUnit)}
+          ></adlar-bar-chart>`
+        : missing("Energy per day")}
+      ${e?.cost_today
+        ? html`<adlar-bar-chart
+            class="card"
+            heading="Cost per day"
+            description=${`Column chart of the heat pump's energy cost per day over the last ${this._days} days.`}
+            .unit=${this.hass.config.currency ?? ""}
+            .locale=${lc}
+            ?dark=${this._dark}
+            ?loading=${this._dailyLoading}
+            .bars=${d?.cost ?? slots}
+            .format=${(v: number | null) => fmtCost(this.hass, v)}
+          ></adlar-bar-chart>`
+        : missing("Cost per day")}
+    </div>`;
+  }
+
+  private _renderRooms(): TemplateResult {
+    const byId = new Map((this.status?.rooms ?? []).map((r) => [r.id, r]));
+    return html`<section class="card" aria-labelledby="rooms-learn-title">
+      <h2 id="rooms-learn-title">Rooms: learned heat-up rate</h2>
+      ${this.config.rooms.length
+        ? html`<div class="table-wrap" role="region" tabindex="0" aria-labelledby="rooms-caption">
+            <table>
+              <caption id="rooms-caption">
+                How fast each room warms while calling for heat, and how its last pre-heat went.
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Room</th>
+                  <th scope="col" class="num">Heat-up rate</th>
+                  <th scope="col">Confidence</th>
+                  <th scope="col" class="num">Heat-ups</th>
+                  <th scope="col">Last pre-heat</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${this.config.rooms.map((room) => {
+                  const rs = byId.get(room.id ?? "");
+                  const l = rs?.learning ?? null;
+                  const last = [...(rs?.accuracy ?? [])].sort(
+                    (a, b) =>
+                      (parseTime(b.change_at)?.getTime() ?? 0) - (parseTime(a.change_at)?.getTime() ?? 0),
+                  )[0];
+                  const href = `${this.basePath}/room/${encodeURIComponent(room.id ?? "")}/insights`;
+                  return html`<tr>
+                    <th scope="row">
+                      <a href=${href} @click=${(e: MouseEvent) => this._nav(e, href)}>${rs?.name ?? room.name}</a>
+                    </th>
+                    <td class="num">${rateText(this.hass, l)}</td>
+                    <td>${l ? CONFIDENCE[l.confidence]?.label ?? l.confidence : "—"}</td>
+                    <td class="num">${l ? l.samples : "—"}</td>
+                    <td>${last ? accuracyText(last) : "—"}</td>
+                  </tr>`;
+                })}
+              </tbody>
+            </table>
+          </div>`
+        : html`<p class="note muted">No rooms yet.</p>`}
+      ${this.isAdmin && this.config.rooms.length
+        ? html`<div class="row-actions">
+            <button
+              class="btn danger"
+              type="button"
+              ?disabled=${this._resetting}
+              @click=${() =>
+                this.renderRoot.querySelector<HTMLDialogElement>("#confirm-reset-all")?.showModal()}
+            >
+              ${this._resetting ? "Resetting…" : "Reset learning for all rooms"}
+            </button>
+          </div>
+          <dialog id="confirm-reset-all" aria-labelledby="reset-all-title" aria-describedby="reset-all-desc">
+            <h1 id="reset-all-title">Reset learning for all rooms?</h1>
+            <p id="reset-all-desc">
+              Every room's learned heat-up rate is forgotten; pre-heat uses the default rate until
+              the rooms have been measured again.
+            </p>
+            <div class="actions">
+              <button class="btn" type="button" autofocus @click=${() =>
+                this.renderRoot.querySelector<HTMLDialogElement>("#confirm-reset-all")?.close()}>
+                Cancel
+              </button>
+              <button class="btn danger" type="button" @click=${() => void this._resetAll()}>
+                Reset all
+              </button>
+            </div>
+          </dialog>`
+        : nothing}
+    </section>`;
+  }
+
+  protected override render(): TemplateResult {
+    const e = this.status?.entities;
+    const names = e
+      ? Object.values(e)
+          .filter((x): x is string => !!x)
+          .map((id) => entityName(this.hass, id))
+      : [];
+    return html`
+      <div class="page-head">
+        ${icon(mdiChartLine)}
+        <h2>Insights</h2>
+      </div>
+      ${this.status && !e
+        ? html`<p class="note muted">The heating hub does not report its sensors yet.</p>`
+        : nothing}
+      <section aria-labelledby="trend-title" class="section">
+        <div class="filters">
+          <h2 id="trend-title" class="visually-hidden">Trends</h2>
+          ${renderSegments("house-range", "Trends over the last", RANGES, this._range, (v) => (this._range = v))}
+        </div>
+        ${this._renderTrends()}
+      </section>
+      <section aria-labelledby="daily-title" class="section">
+        <div class="filters">
+          <h2 id="daily-title" class="visually-hidden">Daily totals</h2>
+          ${renderSegments(
+            "days",
+            "Daily totals for the last",
+            DAY_RANGES.map((d) => ({ value: d, label: `${d} days` })),
+            this._days,
+            (v) => (this._days = v),
+          )}
+        </div>
+        ${this._renderDaily()}
+      </section>
+      ${this._renderRooms()}
+      ${names.length
+        ? html`<p class="note muted">Data from Home Assistant's recorder: ${names.join(", ")}.</p>`
+        : nothing}
+    `;
+  }
+
+  static override styles = [
+    sharedStyles,
+    insightStyles,
+    css`
+      .section {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .page-head .icon {
+        color: var(--_fg2);
+      }
+    `,
+  ];
+}
+
+if (!customElements.get("adlar-room-insights")) {
+  customElements.define("adlar-room-insights", AdlarRoomInsights);
+}
+if (!customElements.get("adlar-hub-insights")) {
+  customElements.define("adlar-hub-insights", AdlarHubInsights);
+}

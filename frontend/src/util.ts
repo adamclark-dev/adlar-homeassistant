@@ -136,6 +136,8 @@ const WARNING_TEXT: Record<string, string> = {
   adaptive_control_off:
     "Adaptive control is off or does not apply its setpoint; the flow adjustment is shown but not applied",
   heat_pump_cooling: "The heat pump is cooling; the hub does not switch it",
+  no_price_data:
+    "Price-aware heating is on, but no electricity price data is available; it is inactive until prices arrive",
   heat_pump_off:
     "A room calls for heat but the heat pump was switched off outside the hub; switch it on to heat",
 };

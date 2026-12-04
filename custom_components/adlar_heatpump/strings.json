@@ -630,7 +630,8 @@
               "window": "Window open",
               "away": "Away",
               "holiday": "Holiday",
-              "override": "Override"
+              "override": "Override",
+              "preheat": "Pre-heat"
             }
           },
           "boost_until": {
@@ -648,6 +649,9 @@
           },
           "override_until": {
             "name": "Override until"
+          },
+          "preheat_active": {
+            "name": "Pre-heating"
           }
         }
       }
@@ -1206,6 +1210,22 @@
       },
       "hub_valve": {
         "name": "Valve"
+      },
+      "hub_heat_up_rate": {
+        "name": "Heat-up rate",
+        "state_attributes": {
+          "samples": {
+            "name": "Samples"
+          },
+          "confidence": {
+            "name": "Confidence",
+            "state": {
+              "low": "Low",
+              "medium": "Medium",
+              "high": "High"
+            }
+          }
+        }
       }
     },
     "switch": {

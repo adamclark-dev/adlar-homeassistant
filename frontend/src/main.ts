@@ -20,6 +20,7 @@ import "./overview";
 import "./room-editor";
 import "./settings";
 import "./schedule-editor";
+import "./insights";
 
 const ENTRY_KEY = "adlar-heating-panel:entry";
 
@@ -27,7 +28,9 @@ type View =
   | { name: "overview" }
   | { name: "settings" }
   | { name: "room"; roomId: string | null }
-  | { name: "schedule"; roomId: string | null };
+  | { name: "schedule"; roomId: string | null }
+  | { name: "insights" }
+  | { name: "room-insights"; roomId: string };
 
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30000;
@@ -282,6 +285,10 @@ export class AdlarHeatingPanel extends LitElement {
     if (parts[0] === "schedule") {
       return { name: "schedule", roomId: parts[1] ? decodeURIComponent(parts[1]) : null };
     }
+    if (parts[0] === "insights") return { name: "insights" };
+    if (parts[0] === "room" && parts[1] && parts[2] === "insights") {
+      return { name: "room-insights", roomId: decodeURIComponent(parts[1]) };
+    }
     if (parts[0] === "room") {
       const id = parts[1] ? decodeURIComponent(parts[1]) : "new";
       return { name: "room", roomId: id === "new" ? null : id };
@@ -330,6 +337,11 @@ export class AdlarHeatingPanel extends LitElement {
     const tabs = [
       { href: base || "/", label: "Overview", current: view.name === "overview" || view.name === "room" },
       { href: `${base}/schedule`, label: "Schedule", current: view.name === "schedule" },
+      {
+        href: `${base}/insights`,
+        label: "Insights",
+        current: view.name === "insights" || view.name === "room-insights",
+      },
       { href: `${base}/settings`, label: "Settings", current: view.name === "settings" },
     ];
     const entries = this._entries ?? [];
@@ -403,6 +415,25 @@ export class AdlarHeatingPanel extends LitElement {
           .isAdmin=${isAdmin}
           .basePath=${this._basePath}
         ></adlar-schedule-editor>`;
+      case "insights":
+        return html`<adlar-hub-insights
+          .hass=${this.hass}
+          .entryId=${this._entryId}
+          .config=${this._config}
+          .status=${this._status}
+          .isAdmin=${isAdmin}
+          .basePath=${this._basePath}
+        ></adlar-hub-insights>`;
+      case "room-insights":
+        return html`<adlar-room-insights
+          .hass=${this.hass}
+          .entryId=${this._entryId}
+          .config=${this._config}
+          .status=${this._status}
+          .roomId=${view.roomId}
+          .isAdmin=${isAdmin}
+          .basePath=${this._basePath}
+        ></adlar-room-insights>`;
       case "room":
         return html`<adlar-room-editor
           .hass=${this.hass}

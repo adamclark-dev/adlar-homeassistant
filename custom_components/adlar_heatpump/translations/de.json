@@ -630,7 +630,8 @@
               "window": "Fenster offen",
               "away": "Abwesend",
               "holiday": "Urlaub",
-              "override": "Übersteuert"
+              "override": "Übersteuert",
+              "preheat": "Vorheizen"
             }
           },
           "boost_until": {
@@ -648,6 +649,9 @@
           },
           "override_until": {
             "name": "Übersteuert bis"
+          },
+          "preheat_active": {
+            "name": "Vorheizen aktiv"
           }
         }
       }
@@ -1206,6 +1210,22 @@
       },
       "hub_valve": {
         "name": "Ventil"
+      },
+      "hub_heat_up_rate": {
+        "name": "Aufheizrate",
+        "state_attributes": {
+          "samples": {
+            "name": "Messungen"
+          },
+          "confidence": {
+            "name": "Zuverlässigkeit",
+            "state": {
+              "low": "Niedrig",
+              "medium": "Mittel",
+              "high": "Hoch"
+            }
+          }
+        }
       }
     },
     "switch": {
