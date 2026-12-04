@@ -7,7 +7,7 @@ from typing import Final
 
 from ..const import DOMAIN
 
-HUB_STORE_VERSION: Final = 1
+HUB_STORE_VERSION: Final = 2  # 2: schedules, presence, holiday (0.7.0)
 HUB_SAVE_DELAY: Final = 2  # seconds (debounced Store writes)
 EVALUATE_DELAY: Final = 1.0  # seconds after a watched entity changed
 FIRST_EVALUATE_DELAY: Final = 15.0  # seconds after start (other integrations still loading)
@@ -55,3 +55,7 @@ ROOM_ENTITY_KINDS: Final = (
     ("binary_sensor", "window"),
     ("sensor", "valve"),
 )
+
+# house entity keys (unique id = <device id>_<key>) added in 0.7.0
+HOLIDAY_KEY: Final = "hub_holiday"
+SOMEONE_HOME_KEY: Final = "hub_someone_home"

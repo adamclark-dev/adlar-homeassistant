@@ -80,6 +80,35 @@ export const fmtCost = (hass: HomeAssistant, value: number | null | undefined): 
 export const fmtTime = (hass: HomeAssistant, d: Date | null): string =>
   d ? new Intl.DateTimeFormat(locale(hass), { timeStyle: "short" }).format(d) : "—";
 
+const sameDay = (a: Date, b: Date): boolean =>
+  a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+
+/** "22:00" today, else "Tue 22:00" within a week, else a short date and time. */
+export const fmtWhen = (hass: HomeAssistant, d: Date | null, now = new Date()): string => {
+  if (!d) return "—";
+  if (sameDay(d, now)) return fmtTime(hass, d);
+  const opts: Intl.DateTimeFormatOptions =
+    Math.abs(d.getTime() - now.getTime()) < 6 * 864e5
+      ? { weekday: "short", hour: "2-digit", minute: "2-digit" }
+      : { dateStyle: "medium", timeStyle: "short" };
+  return new Intl.DateTimeFormat(locale(hass), opts).format(d);
+};
+
+const pad = (n: number): string => String(n).padStart(2, "0");
+
+/** Date -> value for <input type="datetime-local"> in the browser's time zone. */
+export const toLocalInput = (d: Date | null): string =>
+  d
+    ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+    : "";
+
+/** <input type="datetime-local"> value (local wall clock) -> ISO string with offset Z. */
+export const fromLocalInput = (value: string): string | null => {
+  if (!value) return null;
+  const d = new Date(value); // date-time without offset parses as local time
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+};
+
 export const entityName = (hass: HomeAssistant, entityId: string): string =>
   hass.states[entityId]?.attributes.friendly_name ?? entityId;
 

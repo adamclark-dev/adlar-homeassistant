@@ -401,6 +401,9 @@ async def test_websocket_api(hass: HomeAssistant, aurora_fake: FakeTuya, hass_ws
         "flow",
         "rooms",
         "warnings",
+        "presence",
+        "holiday",
+        "config_version",
     }
     assert status["heat_pump"]["flow_temp"] == 34.0
     assert status["rooms"][0]["trvs"][0]["name"] == "Living TRV"

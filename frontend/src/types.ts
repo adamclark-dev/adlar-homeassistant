@@ -2,8 +2,32 @@
 // Keep in sync with custom_components/adlar_heatpump hub websocket handlers.
 
 export type FlowControl = "valve_led" | "deficit" | "off";
-export type RoomMode = "comfort" | "eco" | "off";
-export type EffectiveMode = "comfort" | "eco" | "off" | "boost" | "window";
+/** "auto" follows the room's week schedule (comfort inside a period, eco outside). */
+export type RoomMode = "auto" | "comfort" | "eco" | "off";
+export type ManualMode = "comfort" | "eco" | "off";
+export type ScheduledMode = "comfort" | "eco";
+export type EffectiveMode =
+  | "comfort"
+  | "eco"
+  | "off"
+  | "boost"
+  | "window"
+  | "away"
+  | "holiday"
+  | "override";
+export type OverrideDuration = "next_change" | "2h" | "4h" | "permanent";
+
+export const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+export type Day = (typeof DAYS)[number];
+
+/** A comfort period, local wall-clock "HH:MM"; end > start, "24:00" allowed as end. */
+export interface Period {
+  start: string;
+  end: string;
+}
+
+/** Comfort periods per weekday (max 6 per day, no overlaps, sorted); outside = eco. */
+export type WeekSchedule = Record<Day, Period[]>;
 
 export interface HubSettings {
   flow_control: FlowControl;
@@ -16,6 +40,22 @@ export interface HubSettings {
   window_close_delay_s: number;
   boost_minutes: number;
   boost_delta_c: number;
+  /** Target for rooms with use_presence while nobody is home. */
+  away_temp: number;
+  /** Everyone must be gone this long before the house counts as away. */
+  away_delay_min: number;
+  /** person / device_tracker / binary_sensor (occupancy); empty = presence off. */
+  presence_entities: string[];
+  /** Frost protection target while on holiday. */
+  holiday_temp: number;
+  /** Duration used by the panel's +/- buttons and the climate entity's set_temperature. */
+  override_default: OverrideDuration;
+}
+
+export interface HolidayState {
+  enabled: boolean;
+  /** ISO date-time; null = until switched off. */
+  until: string | null;
 }
 
 export interface Room {
@@ -33,12 +73,16 @@ export interface Room {
   mode: RoomMode;
   weight: number;
   trv_compensation: boolean;
+  schedule: WeekSchedule;
+  /** Drop to the away temperature while nobody is home. */
+  use_presence: boolean;
 }
 
 export interface HubConfig {
   enabled: boolean;
   rooms: Room[];
   settings: HubSettings;
+  holiday: HolidayState;
 }
 
 export interface HubEntry {
@@ -95,6 +139,29 @@ export interface RoomStatus {
   valve_pct: number | null;
   deficit: number | null;
   trvs: TrvStatus[];
+  /** What the schedule asks for right now (auto rooms), else null. */
+  scheduled_mode?: ScheduledMode | null;
+  next_change?: NextChange | null;
+  override?: RoomOverride | null;
+  use_presence?: boolean;
+}
+
+export interface NextChange {
+  at: Timestamp;
+  mode: ScheduledMode;
+}
+
+export interface RoomOverride {
+  target: number | null;
+  mode: ManualMode | null;
+  /** null = permanent (until cleared). */
+  until: Timestamp;
+}
+
+export interface PresenceStatus {
+  configured: boolean;
+  home: boolean;
+  away_since: Timestamp;
 }
 
 export interface HubWarning {
@@ -111,6 +178,16 @@ export interface HubStatus {
   flow: FlowStatus | null;
   rooms: RoomStatus[];
   warnings: HubWarning[];
+  presence?: PresenceStatus | null;
+  holiday?: { enabled: boolean; until: Timestamp } | null;
+  /** Bumped on every config change; the panel re-fetches the config when it changes. */
+  config_version?: number;
+}
+
+/** A subscription event: a status push, or {closed: true} when the backend ends it. */
+export interface StatusMessage {
+  status?: HubStatus;
+  closed?: boolean;
 }
 
 export interface AreaSuggestion {
@@ -153,6 +230,10 @@ export interface HassArea {
 export type UnsubscribeFunc = () => Promise<void> | void;
 
 export interface HassConnection {
+  connected?: boolean;
+  /** home-assistant-js-websocket events: "ready" (after a reconnect), "disconnected", ... */
+  addEventListener?(event: string, cb: (...args: unknown[]) => void): void;
+  removeEventListener?(event: string, cb: (...args: unknown[]) => void): void;
   subscribeMessage<T>(
     callback: (message: T) => void,
     message: Record<string, unknown> & { type: string },

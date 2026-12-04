@@ -114,7 +114,9 @@ def test_settings_merge_and_lenient_restore() -> None:
 
 
 def test_effective_mode_precedence() -> None:
-    assert effective_mode("off", window_open=True, boost_active=True) == "off"
+    # 0.7.0: an open window ranks above a room switched off (both mean no heating)
+    assert effective_mode("off", window_open=True, boost_active=True) == "window"
+    assert effective_mode("off", window_open=False, boost_active=True) == "off"
     assert effective_mode("eco", window_open=True, boost_active=True) == "window"
     assert effective_mode("eco", window_open=False, boost_active=True) == "boost"
     assert effective_mode("eco", window_open=False, boost_active=False) == "eco"

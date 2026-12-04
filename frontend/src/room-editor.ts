@@ -1,10 +1,20 @@
 import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
-import { mdiArrowLeft, mdiDelete } from "@mdi/js";
+import { mdiArrowLeft, mdiCalendarEdit, mdiDelete } from "@mdi/js";
 import { deleteRoom, errorMessage, saveRoom, suggestArea } from "./api";
 import { renderSwitch, watchHaElements, type EntityFilter } from "./controls";
 import { sharedStyles } from "./styles";
-import type { HomeAssistant, HubConfig, HubStatus, Room } from "./types";
-import { areaName, entityName, fireEvent, icon } from "./util";
+import { dayName, emptyWeek, renderDayBar, renderHourScale, weekIsEmpty } from "./schedule";
+import { DAYS, type HomeAssistant, type HubConfig, type HubStatus, type Room, type RoomMode } from "./types";
+import { areaName, entityName, fireEvent, icon, locale } from "./util";
+
+const MODES: { value: RoomMode; label: string; help: string }[] = [
+  { value: "auto", label: "Auto", help: "Follow the week schedule: comfort inside its periods, eco outside." },
+  { value: "comfort", label: "Comfort", help: "Always the comfort temperature." },
+  { value: "eco", label: "Eco", help: "Always the eco temperature." },
+  { value: "off", label: "Off", help: "No heating in this room (valves closed)." },
+];
+
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 const TRV_FILTER: EntityFilter[] = [{ domain: "climate" }];
 const TEMP_FILTER: EntityFilter[] = [{ domain: "sensor", device_class: ["temperature"] }];
@@ -28,6 +38,8 @@ const newRoom = (): Room => ({
   mode: "comfort",
   weight: 1,
   trv_compensation: true,
+  schedule: emptyWeek(),
+  use_presence: true,
 });
 
 export class AdlarRoomEditor extends LitElement {
@@ -59,6 +71,8 @@ export class AdlarRoomEditor extends LitElement {
   };
 
   private _loadedFor: string | null | undefined = undefined;
+  /** The config room the draft was cloned from, to follow outside edits while not dirty. */
+  private _base: Room | null = null;
   private _suggestSeq = 0;
 
   constructor() {
@@ -85,10 +99,24 @@ export class AdlarRoomEditor extends LitElement {
         const room = this.config.rooms.find((r) => r.id === this.roomId);
         this._notFound = !room;
         if (room) this._room = structuredClone(room);
+        this._base = room ?? null;
         this._loadedFor = this.roomId;
       }
       this._message = "";
+    } else if (changed.has("config") && this.roomId !== null && this.config) {
+      // Edited elsewhere (an entity, another tab): follow it unless this form has changes.
+      const room = this.config.rooms.find((r) => r.id === this.roomId);
+      if (!room) {
+        this._notFound = true;
+      } else if (this._base && !same(room, this._base) && same(this._room, this._base)) {
+        this._room = structuredClone(room);
+        this._base = room;
+      }
     }
+  }
+
+  private get _dirty(): boolean {
+    return this._base !== null && !same(this._room, this._base);
   }
 
   private get _isNew(): boolean {
@@ -257,6 +285,51 @@ export class AdlarRoomEditor extends LitElement {
     </div>`;
   }
 
+  private _renderSchedule(): TemplateResult {
+    const r = this._room;
+    const week = r.schedule ?? emptyWeek();
+    const lang = locale(this.hass);
+    const href = `${this.basePath}/schedule/${encodeURIComponent(r.id ?? "")}`;
+    const summary = weekIsEmpty(week)
+      ? "No comfort periods yet: in Auto mode this room stays at its eco temperature."
+      : DAYS.map((d) =>
+          `${dayName(lang, d, "short")} ${week[d].length ? week[d].map((p) => `${p.start}–${p.end}`).join(", ") : "eco"}`,
+        ).join("; ");
+    return html`<section class="schedule" aria-labelledby="sched-head">
+      <div class="sched-top">
+        <h3 id="sched-head">Week schedule</h3>
+        ${this._isNew
+          ? nothing
+          : html`<a
+              class="btn"
+              href=${href}
+              @click=${(e: MouseEvent) => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                fireEvent(this, "hub-navigate", { path: href });
+              }}
+              >${icon(mdiCalendarEdit)} Edit schedule</a
+            >`}
+      </div>
+      ${weekIsEmpty(week)
+        ? nothing
+        : html`<div class="week" aria-hidden="true">
+            ${renderHourScale()}
+            ${DAYS.map(
+              (d) => html`<div class="week-row">
+                <span>${dayName(lang, d, "short")}</span>${renderDayBar(week[d])}
+              </div>`,
+            )}
+          </div>`}
+      <p class="hint">${summary}</p>
+      ${this._isNew
+        ? html`<p class="hint">Save the room first to edit its schedule.</p>`
+        : this._dirty
+          ? html`<p class="hint">Save this form before editing the schedule, or your changes are lost.</p>`
+          : nothing}
+    </section>`;
+  }
+
   protected override render(): TemplateResult {
     const header = html`<div class="head">
       <button class="icon-btn" type="button" aria-label="Back to overview" @click=${this._back}>
@@ -383,6 +456,46 @@ export class AdlarRoomEditor extends LitElement {
               ${this._renderNumber("weight", "Weight", r.weight, { min: 0.1, max: 5, step: 0.1, unit: "×", help: "How much this room counts in the house demand and average." }, (v) => this._patch({ weight: v }))}
             </div>
           </fieldset>
+
+          <fieldset>
+            <legend>Mode</legend>
+            ${MODES.map(
+              (m) => html`<div class="radio">
+                <input
+                  id=${`mode-${m.value}`}
+                  type="radio"
+                  name="mode"
+                  value=${m.value}
+                  .checked=${r.mode === m.value}
+                  aria-describedby=${`mode-${m.value}-help`}
+                  @change=${() => this._patch({ mode: m.value })}
+                />
+                <div>
+                  <label for=${`mode-${m.value}`}>${m.label}</label>
+                  <p id=${`mode-${m.value}-help`} class="hint">${m.help}</p>
+                </div>
+              </div>`,
+            )}
+          </fieldset>
+
+          ${this._renderSchedule()}
+
+          <div class="switch-row">
+            <div>
+              <span id="presence-label" class="label">Follow presence</span>
+              <p id="presence-help" class="hint">
+                Drop to the away temperature (Settings) when nobody is home. Needs presence
+                entities in Settings.
+              </p>
+            </div>
+            ${renderSwitch({
+              id: "use-presence",
+              checked: r.use_presence,
+              disabled,
+              labelledby: "presence-label",
+              onChange: (checked) => this._patch({ use_presence: checked }),
+            })}
+          </div>
 
           <div class="switch-row">
             <div>
@@ -512,27 +625,59 @@ export class AdlarRoomEditor extends LitElement {
       .spacer {
         flex: 1;
       }
-      dialog {
-        color: var(--_fg);
-        background: var(--_card);
-        border: none;
-        border-radius: var(--_radius);
-        padding: 24px;
-        max-inline-size: min(28rem, calc(100vw - 32px));
+      .radio {
+        display: flex;
+        gap: 0.75rem;
+        align-items: flex-start;
+        padding-block: 4px;
       }
-      dialog:modal {
-        overscroll-behavior: contain;
+      .radio input {
+        margin-block-start: 0.2rem;
       }
-      dialog::backdrop {
-        background: rgb(0 0 0 / 0.45);
-        overflow: hidden;
-        overscroll-behavior: contain;
+      .radio label {
+        font-weight: 500;
+        cursor: pointer;
       }
-      dialog h1 {
-        font-size: 1.25rem;
+      .radio p,
+      .schedule p {
+        margin: 0;
       }
-      dialog .actions {
-        justify-content: flex-end;
+      .schedule {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        border: 1px solid var(--_divider);
+        border-radius: 8px;
+        padding: 12px;
+      }
+      .sched-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .sched-top h3 {
+        font-size: 1rem;
+      }
+      a.btn {
+        text-decoration: none;
+      }
+      .week {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-inline-start: 3rem;
+      }
+      .week-row {
+        position: relative;
+      }
+      .week-row span {
+        position: absolute;
+        inset-inline-start: -3rem;
+        inset-block-start: -0.3em;
+        font-size: 0.75rem;
+        color: var(--_fg2);
       }
     `,
   ];

@@ -4,6 +4,41 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-04
+
+### Added
+
+- Heating hub **schedules**: room mode *auto* follows a week schedule of comfort periods (up to
+  six per day, eco outside them), evaluated in local time (DST safe). New *Schedule* screen in
+  the panel with copy-day and copy-to-rooms.
+- **Presence**: person / device tracker / occupancy sensors; after the away delay, rooms that
+  follow presence use the away temperature, never above their scheduled / manual target
+  (unknown / unavailable counts as home). *Someone
+  home* binary sensor.
+- **Holiday mode** (every room at the holiday temperature, optionally until a date-time):
+  *Holiday mode* switch, panel toggle and action.
+- **Overrides**: the panel's +/−, the room climate's temperature and the new action override a
+  room's target or mode until the next schedule change, for 2 h / 4 h, or permanently.
+- Room climate: HVAC mode *auto*, attributes next change, override end and effective mode.
+- Actions `adlar_heatpump.hub_set_override`, `hub_clear_override`, `hub_set_holiday`;
+  websocket commands `hub/room/override` and `hub/holiday/set`; status fields for schedules,
+  overrides, presence, holiday and a `config_version`.
+
+### Changed
+
+- The room climate's temperature now sets an override instead of changing the comfort / eco
+  temperature (edit those in the room editor).
+- An open window now ranks above a room switched off in the effective mode (no heating either
+  way).
+- Hub storage version 2: existing rooms keep their manual mode and get an empty schedule.
+
+### Fixed
+
+- Removing the integration while the hub has space heating switched off switches it back on.
+- Stopping or reloading the hub closes the panel's status subscription; the panel subscribes
+  again and reloads the configuration, which it also does when the configuration changes
+  elsewhere (e.g. from an entity).
+
 ## [0.6.0] - 2026-12-04
 
 ### Added

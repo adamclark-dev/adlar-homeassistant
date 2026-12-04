@@ -1,7 +1,8 @@
 """Entities of the heating hub.
 
-House entities (on the heat pump device): the *Heating hub* switch and the heat demand,
-demand room and flow adjustment sensors. Per room (a device per room, via the heat pump): a
+House entities (on the heat pump device): the *Heating hub* and *Holiday mode* switches, the
+heat demand, demand room and flow adjustment sensors and (with presence entities configured)
+the *Someone home* binary sensor. Per room (a device per room, via the heat pump): a
 climate entity, *Calling for heat* and *Window open* binary sensors and a *Valve* sensor.
 Rooms created later are added through the platforms' remembered ``async_add_entities``.
 """
@@ -34,7 +35,7 @@ from homeassistant.helpers.entity import Entity
 
 from ..const import DOMAIN, MANUFACTURER
 from ..core.hub.model import ROOM_TEMP_MAX, ROOM_TEMP_MIN, Room
-from .const import room_device_identifier, room_unique_id
+from .const import HOLIDAY_KEY, SOMEONE_HOME_KEY, room_device_identifier, room_unique_id
 from .manager import iso_from_ms
 
 if TYPE_CHECKING:
@@ -107,6 +108,59 @@ class HeatingHubSwitch(HouseEntity, SwitchEntity):
 
     def _snapshot(self) -> Any:
         return self.is_on
+
+
+class HolidaySwitch(HouseEntity, SwitchEntity):
+    """House holiday mode (on = indefinite; an end time is set from the panel / action)."""
+
+    def __init__(self, hub: HubManager) -> None:
+        """Initialise."""
+        super().__init__(hub, HOLIDAY_KEY)
+
+    @property
+    def is_on(self) -> bool:
+        """Holiday mode on."""
+        return self.hub.config.holiday.enabled
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """End of the holiday (None = indefinite)."""
+        return {"until": self.hub.config.holiday.to_dict()["until"]}
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Holiday mode on, indefinitely."""
+        await self.hub.async_set_holiday(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Holiday mode off."""
+        await self.hub.async_set_holiday(False)
+
+    def _snapshot(self) -> Any:
+        return (self.is_on, repr(self.extra_state_attributes))
+
+
+class SomeoneHomeSensor(HouseEntity, BinarySensorEntity):
+    """Presence: someone is home (after the away delay; only with presence entities)."""
+
+    _attr_device_class = BinarySensorDeviceClass.OCCUPANCY
+
+    def __init__(self, hub: HubManager) -> None:
+        """Initialise."""
+        super().__init__(hub, SOMEONE_HOME_KEY)
+        hub.presence_entity_created()
+
+    @property
+    def is_on(self) -> bool:
+        """Someone home."""
+        return self.hub.house_home
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """When everyone left (while away)."""
+        return {"away_since": iso_from_ms(self.hub.presence.away_since_ms)}
+
+    def _snapshot(self) -> Any:
+        return (self.is_on, repr(self.extra_state_attributes))
 
 
 class HeatDemandSensor(HouseEntity, SensorEntity):
@@ -211,10 +265,16 @@ class RoomEntity(HubEntity):
 
 
 class RoomClimate(RoomEntity, ClimateEntity):
-    """Room thermostat: target, heat / off, presets comfort / eco / boost."""
+    """Room thermostat.
+
+    HVAC modes: ``auto`` (follow the schedule), ``heat`` (manual comfort / eco by preset),
+    ``off``. Presets comfort / eco / boost (in auto the preset shows the scheduled mode; picking
+    comfort / eco switches to manual). Setting a temperature creates an override with the
+    settings' default duration. Away / holiday / override show in ``effective_mode``.
+    """
 
     _attr_name = None
-    _attr_hvac_modes = [HVACMode.HEAT, HVACMode.OFF]  # noqa: RUF012 - HA entity attribute
+    _attr_hvac_modes = [HVACMode.AUTO, HVACMode.HEAT, HVACMode.OFF]  # noqa: RUF012
     _attr_preset_modes = PRESETS
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_precision = PRECISION_TENTHS
@@ -240,7 +300,7 @@ class RoomClimate(RoomEntity, ClimateEntity):
 
     @property
     def native_target_temperature(self) -> float | None:
-        """Target of the current preset (None when off)."""
+        """Effective target (None when off)."""
         room = self.room
         if room is None or room.mode == "off":
             return None
@@ -251,11 +311,13 @@ class RoomClimate(RoomEntity, ClimateEntity):
 
     @property
     def hvac_mode(self) -> HVACMode | None:
-        """Heat unless the room is off."""
+        """Auto (schedule), heat (manual) or off."""
         room = self.room
         if room is None:
             return None
-        return HVACMode.OFF if room.mode == "off" else HVACMode.HEAT
+        if room.mode == "off":
+            return HVACMode.OFF
+        return HVACMode.AUTO if room.mode == "auto" else HVACMode.HEAT
 
     @property
     def hvac_action(self) -> HVACAction | None:
@@ -275,39 +337,55 @@ class RoomClimate(RoomEntity, ClimateEntity):
             return None
         if self.hub.boost_active(self.room_id):
             return "boost"
+        if room.mode == "auto":
+            rt = self.hub.rooms_rt.get(self.room_id)
+            return rt.scheduled if rt is not None and rt.scheduled else "eco"
         return room.mode
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Effective mode, window, valve, calling."""
+        """Effective mode, window, valve, calling, next schedule change, override end."""
         state = self.hub.room_state(self.room_id)
         rt = self.hub.rooms_rt.get(self.room_id)
+        change = rt.next_change if rt else None
+        override = rt.override if rt else None
         return {
             "effective_mode": state.effective_mode if state else None,
             "calling_for_heat": state.calling if state else None,
             "valve_pct": state.valve_pct if state else None,
             "boost_until": iso_from_ms(rt.boost_until_ms) if rt else None,
+            "next_change": iso_from_ms(change[0]) if change else None,
+            "next_change_mode": change[1] if change else None,
+            "override_until": iso_from_ms(override.until_ms) if override else None,
         }
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set the current preset's temperature (and optionally the HVAC mode)."""
+        """Override the target (settings' default duration); optionally set the HVAC mode."""
         if (hvac_mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
             await self.async_set_hvac_mode(HVACMode(hvac_mode))
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
-            await self.hub.async_set_room_target(self.room_id, float(temperature))
+            await self.hub.async_set_override(self.room_id, target=float(temperature))
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Off, or back to the last comfort / eco mode."""
-        if hvac_mode == HVACMode.OFF:
-            await self.hub.async_set_mode(self.room_id, "off")
+        """Off, auto (schedule) or heat (the last manual comfort / eco mode)."""
+        room = self.room
+        if room is None:
             return
+        rt = self.hub.runtime(self.room_id)
+        if hvac_mode == HVACMode.OFF:
+            target = "off"
+        elif hvac_mode == HVACMode.AUTO:
+            target = "auto"
+        else:
+            target = room.mode if room.mode in ("comfort", "eco") else rt.last_manual_mode
+        if target != room.mode:
+            await self.hub.async_set_mode(self.room_id, target)
+
+    async def async_turn_on(self) -> None:
+        """Back to the last mode other than off."""
         room = self.room
         if room is not None and room.mode == "off":
             await self.hub.async_set_mode(self.room_id, self.hub.runtime(self.room_id).last_on_mode)
-
-    async def async_turn_on(self) -> None:
-        """Heat."""
-        await self.async_set_hvac_mode(HVACMode.HEAT)
 
     async def async_turn_off(self) -> None:
         """Off."""
@@ -411,7 +489,9 @@ def _provider(hub: HubManager, platform: Platform) -> Callable[[AdlarConfigEntry
     def provide(_entry: AdlarConfigEntry) -> list[Entity]:
         entities: list[Entity] = []
         if platform == Platform.SWITCH:
-            entities.append(HeatingHubSwitch(hub))
+            entities.extend((HeatingHubSwitch(hub), HolidaySwitch(hub)))
+        elif platform == Platform.BINARY_SENSOR and hub.settings.presence_configured:
+            entities.append(SomeoneHomeSensor(hub))
         elif platform == Platform.SENSOR:
             entities.extend(
                 (HeatDemandSensor(hub), DemandRoomSensor(hub), FlowAdjustmentSensor(hub))

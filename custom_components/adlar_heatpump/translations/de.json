@@ -541,6 +541,21 @@
         "online": "online",
         "offline": "offline"
       }
+    },
+    "hub_override_mode": {
+      "options": {
+        "comfort": "Komfort",
+        "eco": "Eco",
+        "off": "Aus"
+      }
+    },
+    "hub_override_duration": {
+      "options": {
+        "next_change": "Bis zur nächsten Zeitplanänderung",
+        "2h": "2 Stunden",
+        "4h": "4 Stunden",
+        "permanent": "Dauerhaft (bis aufgehoben)"
+      }
     }
   },
   "entity": {
@@ -574,6 +589,14 @@
       },
       "hub_window_open": {
         "name": "Fenster offen"
+      },
+      "hub_someone_home": {
+        "name": "Jemand zu Hause",
+        "state_attributes": {
+          "away_since": {
+            "name": "Abwesend seit"
+          }
+        }
       }
     },
     "climate": {
@@ -598,10 +621,33 @@
             }
           },
           "effective_mode": {
-            "name": "Effektiver Modus"
+            "name": "Effektiver Modus",
+            "state": {
+              "comfort": "Komfort",
+              "eco": "Eco",
+              "off": "Aus",
+              "boost": "Boost",
+              "window": "Fenster offen",
+              "away": "Abwesend",
+              "holiday": "Urlaub",
+              "override": "Übersteuert"
+            }
           },
           "boost_until": {
             "name": "Boost bis"
+          },
+          "next_change": {
+            "name": "Nächste Änderung"
+          },
+          "next_change_mode": {
+            "name": "Nächster Modus",
+            "state": {
+              "comfort": "Komfort",
+              "eco": "Eco"
+            }
+          },
+          "override_until": {
+            "name": "Übersteuert bis"
           }
         }
       }
@@ -1186,6 +1232,14 @@
       },
       "heating_hub": {
         "name": "Heizungs-Hub"
+      },
+      "hub_holiday": {
+        "name": "Urlaubsmodus",
+        "state_attributes": {
+          "until": {
+            "name": "Bis"
+          }
+        }
       }
     },
     "water_heater": {
@@ -1274,6 +1328,15 @@
     },
     "adaptive_start_failed": {
       "message": "Die adaptive Regelung kann nicht starten: {error}"
+    },
+    "hub_unavailable": {
+      "message": "Der Heizungs-Hub ist für {name} nicht verfügbar."
+    },
+    "no_hub_room": {
+      "message": "Wähle einen oder mehrere Raumthermostate des Heizungs-Hubs."
+    },
+    "invalid_hub_input": {
+      "message": "Ungültige Eingabe für den Heizungs-Hub: {error}"
     }
   },
   "issues": {
@@ -1451,6 +1514,50 @@
         "config_entry_id": {
           "name": "Konfigurationseintrag",
           "description": "Alternative zum Gerät: der Konfigurationseintrag der Wärmepumpe."
+        }
+      }
+    },
+    "hub_set_override": {
+      "name": "Raum übersteuern",
+      "description": "Übersteuert vorübergehend die Zieltemperatur oder den Modus von Räumen des Heizungs-Hubs.",
+      "fields": {
+        "temperature": {
+          "name": "Temperatur",
+          "description": "Zieltemperatur während der Übersteuerung."
+        },
+        "mode": {
+          "name": "Modus",
+          "description": "Komfort, Eco oder Aus während der Übersteuerung (eine Temperatur hat Vorrang vor Komfort / Eco)."
+        },
+        "duration": {
+          "name": "Dauer",
+          "description": "Wie lange die Übersteuerung gilt (Standard: die Einstellung des Hubs)."
+        }
+      }
+    },
+    "hub_clear_override": {
+      "name": "Übersteuerung aufheben",
+      "description": "Beendet die Übersteuerung von Räumen; sie folgen wieder ihrem Modus und Zeitplan."
+    },
+    "hub_set_holiday": {
+      "name": "Urlaubsmodus setzen",
+      "description": "Schaltet den Urlaubsmodus des Heizungs-Hubs ein (alle Räume auf Urlaubstemperatur) oder aus.",
+      "fields": {
+        "device_id": {
+          "name": "Wärmepumpe",
+          "description": "Das Wärmepumpengerät (optional bei nur einer Wärmepumpe)."
+        },
+        "config_entry_id": {
+          "name": "Konfigurationseintrag",
+          "description": "Alternative zum Gerät: der Konfigurationseintrag der Wärmepumpe."
+        },
+        "enabled": {
+          "name": "Ein",
+          "description": "Urlaubsmodus ein oder aus."
+        },
+        "until": {
+          "name": "Bis",
+          "description": "Ende des Urlaubs (Ortszeit); leer = bis zum Ausschalten."
         }
       }
     }

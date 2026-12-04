@@ -1,11 +1,18 @@
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
 import { errorMessage, saveSettings } from "./api";
+import { watchHaElements, type EntityFilter } from "./controls";
 import { sharedStyles } from "./styles";
-import type { FlowControl, HomeAssistant, HubConfig, HubSettings } from "./types";
+import type {
+  FlowControl,
+  HomeAssistant,
+  HubConfig,
+  HubSettings,
+  OverrideDuration,
+} from "./types";
 import { fireEvent } from "./util";
 
 interface NumberField {
-  key: Exclude<keyof HubSettings, "flow_control">;
+  key: Exclude<keyof HubSettings, "flow_control" | "presence_entities" | "override_default">;
   label: string;
   unit: string;
   min: number;
@@ -30,6 +37,28 @@ const FLOW_MODES: { value: FlowControl; label: string; help: string }[] = [
     label: "Off",
     help: "The hub only drives the radiator valves; the heat pump setpoint is left alone.",
   },
+];
+
+const PRESENCE_FILTER: EntityFilter[] = [
+  { domain: "person" },
+  { domain: "device_tracker" },
+  { domain: "binary_sensor", device_class: ["occupancy", "presence"] },
+];
+
+const OVERRIDE_DURATIONS: { value: OverrideDuration; label: string }[] = [
+  { value: "next_change", label: "Until the next schedule change (2 hours without a schedule)" },
+  { value: "2h", label: "2 hours" },
+  { value: "4h", label: "4 hours" },
+  { value: "permanent", label: "Until cleared" },
+];
+
+const AWAY_FIELDS: NumberField[] = [
+  { key: "away_temp", label: "Away temperature", unit: "°C", min: 5, max: 30, step: 0.5, help: "Target for rooms that follow presence while nobody is home." },
+  { key: "away_delay_min", label: "Away delay", unit: "min", min: 0, max: 1440, step: 1, help: "Everyone must be gone this long before the house counts as away." },
+];
+
+const HOLIDAY_FIELDS: NumberField[] = [
+  { key: "holiday_temp", label: "Holiday temperature", unit: "°C", min: 5, max: 30, step: 0.5, help: "Frost protection target for all rooms while holiday mode is on." },
 ];
 
 const GROUPS: { title: string; fields: NumberField[] }[] = [
@@ -89,6 +118,7 @@ export class AdlarHubSettings extends LitElement {
     this._draft = null;
     this._saving = false;
     this._message = "";
+    watchHaElements(this);
   }
 
   private get _settings(): HubSettings {
@@ -182,6 +212,46 @@ export class AdlarHubSettings extends LitElement {
             <div class="grid">${g.fields.map((f) => this._renderNumber(f))}</div>
           </fieldset>`,
         )}
+
+        <fieldset>
+          <legend>Presence</legend>
+          <adlar-picker
+            kind="entity"
+            label="Presence entities"
+            helper="People, device trackers or occupancy sensors. Someone is home when any of them is home or on (unavailable counts as home). Leave empty to switch presence off."
+            multiple
+            .hass=${this.hass}
+            .value=${s.presence_entities}
+            .filters=${PRESENCE_FILTER}
+            ?disabled=${!this.isAdmin || this._saving}
+            @value-changed=${(e: CustomEvent<{ value: string[] }>) =>
+              this._set("presence_entities", e.detail.value)}
+          ></adlar-picker>
+          <div class="grid">${AWAY_FIELDS.map((f) => this._renderNumber(f))}</div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Holiday</legend>
+          <div class="grid">${HOLIDAY_FIELDS.map((f) => this._renderNumber(f))}</div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Manual changes (+/− and thermostat)</legend>
+          <p class="hint">How long a target set with +/− or the room thermostat lasts.</p>
+          ${OVERRIDE_DURATIONS.map(
+            (d) => html`<div class="radio">
+              <input
+                id=${`od-${d.value}`}
+                type="radio"
+                name="override_default"
+                value=${d.value}
+                .checked=${s.override_default === d.value}
+                @change=${() => this._set("override_default", d.value)}
+              />
+              <label for=${`od-${d.value}`}>${d.label}</label>
+            </div>`,
+          )}
+        </fieldset>
       </fieldset>
       <div class="actions">
         <p role="status" class="muted">${this._message}</p>
@@ -235,6 +305,12 @@ export class AdlarHubSettings extends LitElement {
       }
       .radio p {
         margin: 0;
+      }
+      fieldset > p.hint {
+        margin: 0 0 4px;
+      }
+      fieldset > adlar-picker {
+        margin-block-end: 16px;
       }
       .grid {
         display: grid;

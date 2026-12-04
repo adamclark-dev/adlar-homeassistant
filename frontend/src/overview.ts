@@ -2,6 +2,9 @@ import { LitElement, css, html, nothing, type PropertyValues, type TemplateResul
 import { ifDefined } from "lit/directives/if-defined.js";
 import { live } from "lit/directives/live.js";
 import {
+  mdiAccountMultiple,
+  mdiAccountOff,
+  mdiClose,
   mdiFire,
   mdiMinus,
   mdiPencil,
@@ -10,7 +13,15 @@ import {
   mdiSnowflakeMelt,
   mdiWindowOpenVariant,
 } from "@mdi/js";
-import { boostRoom, errorMessage, saveRoom, setEnabled, setRoomMode } from "./api";
+import {
+  boostRoom,
+  clearOverride,
+  errorMessage,
+  setEnabled,
+  setHoliday,
+  setOverride,
+  setRoomMode,
+} from "./api";
 import { renderSwitch, watchHaElements } from "./controls";
 import { sharedStyles } from "./styles";
 import type {
@@ -29,9 +40,12 @@ import {
   fmtSigned,
   fmtTemp,
   fmtTime,
+  fmtWhen,
+  fromLocalInput,
   icon,
   parseTime,
   reasonText,
+  toLocalInput,
   warningText,
 } from "./util";
 
@@ -41,7 +55,17 @@ const MODE_LABEL: Record<EffectiveMode, string> = {
   off: "Off",
   boost: "Boost",
   window: "Window open",
+  away: "Away",
+  holiday: "Holiday",
+  override: "Override",
 };
+
+const ROOM_MODES: { mode: RoomMode; label: string }[] = [
+  { mode: "auto", label: "Auto" },
+  { mode: "comfort", label: "Comfort" },
+  { mode: "eco", label: "Eco" },
+  { mode: "off", label: "Off" },
+];
 
 const MIN_TEMP = 5;
 const MAX_TEMP = 30;
@@ -58,6 +82,8 @@ export class AdlarHubOverview extends LitElement {
   /** room id -> pending preset temperature while +/- presses are debounced. */
   declare private _pending: Record<string, number>;
   declare private _busy: Record<string, boolean>;
+  /** Holiday end chosen while holiday mode is off (datetime-local value). */
+  declare private _holidayUntil: string;
 
   static override properties = {
     hass: { attribute: false },
@@ -68,6 +94,7 @@ export class AdlarHubOverview extends LitElement {
     basePath: { attribute: false },
     _pending: { state: true },
     _busy: { state: true },
+    _holidayUntil: { state: true },
   };
 
   private readonly _timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -80,6 +107,7 @@ export class AdlarHubOverview extends LitElement {
     this.basePath = "";
     this._pending = {};
     this._busy = {};
+    this._holidayUntil = "";
     watchHaElements(this);
   }
 
@@ -199,7 +227,88 @@ export class AdlarHubOverview extends LitElement {
           ? html` · next step ${fmtTime(this.hass, next)}`
           : nothing}
       </p>
+      ${this._renderAway()}
     </section>`;
+  }
+
+  private _renderPresence(): TemplateResult | typeof nothing {
+    const p = this.status?.presence;
+    if (!p?.configured) return nothing;
+    const since = parseTime(p.away_since);
+    return html`<span class="chip presence ${p.home ? "home" : "away"}">
+      ${icon(p.home ? mdiAccountMultiple : mdiAccountOff)}
+      ${p.home
+        ? "Someone home"
+        : html`Away${since ? html` since ${fmtWhen(this.hass, since)}` : nothing}`}
+    </span>`;
+  }
+
+  private _holiday(): { enabled: boolean; until: string | null } {
+    const h = this.status?.holiday ?? this.config.holiday;
+    const until = parseTime(h?.until ?? null);
+    return { enabled: h?.enabled ?? false, until: until ? until.toISOString() : null };
+  }
+
+  private _applyHoliday(enabled: boolean, until: string | null): Promise<void> {
+    return this._run("holiday", async () => {
+      const config = await setHoliday(this.hass, this.entryId, enabled, until);
+      fireEvent(this, "config-changed", { config });
+    });
+  }
+
+  private _holidayUntilChanged(input: HTMLInputElement): void {
+    const iso = fromLocalInput(input.value);
+    const past = iso !== null && Date.parse(iso) <= Date.now();
+    input.setCustomValidity(past ? "Choose a time in the future." : "");
+    input.setAttribute("aria-invalid", past ? "true" : "false");
+    if (past) {
+      input.reportValidity();
+      return;
+    }
+    this._holidayUntil = input.value;
+    if (this._holiday().enabled) void this._applyHoliday(true, iso);
+  }
+
+  private _renderAway(): TemplateResult {
+    const h = this._holiday();
+    const untilValue = h.enabled ? toLocalInput(parseTime(h.until)) : this._holidayUntil;
+    const disabled = !this.isAdmin || !!this._busy.holiday;
+    return html`<div class="away">
+      <div class="holiday">
+        <div class="master">
+          <span id="holiday-label">Holiday mode</span>
+          ${renderSwitch({
+            id: "holiday",
+            checked: h.enabled,
+            disabled,
+            labelledby: "holiday-label",
+            onChange: (checked) =>
+              void this._applyHoliday(checked, checked ? fromLocalInput(this._holidayUntil) : null),
+          })}
+        </div>
+        <div class="field until">
+          <label for="holiday-until">Until <span class="muted">(optional)</span></label>
+          <input
+            id="holiday-until"
+            type="datetime-local"
+            .value=${live(untilValue)}
+            min=${toLocalInput(new Date())}
+            ?disabled=${disabled}
+            aria-invalid="false"
+            aria-describedby="holiday-help"
+            @change=${(e: Event) => this._holidayUntilChanged(e.target as HTMLInputElement)}
+          />
+        </div>
+        <p id="holiday-help" class="hint">
+          ${h.enabled
+            ? h.until
+              ? `All rooms are at the holiday temperature until ${fmtWhen(this.hass, parseTime(h.until))}.`
+              : "All rooms are at the holiday temperature until you switch it off."
+            : "Keeps all rooms at the holiday (frost protection) temperature. Leave the end empty to switch it off yourself."}
+        </p>
+      </div>
+      ${this._renderPresence()}
+    </div>`;
   }
 
   private _renderBar(pct: number | null, label: string): TemplateResult {
@@ -219,15 +328,24 @@ export class AdlarHubOverview extends LitElement {
 
   // ---- rooms ----
 
-  private _presetKey(room: Room): "comfort_temp" | "eco_temp" | null {
-    return room.mode === "comfort" ? "comfort_temp" : room.mode === "eco" ? "eco_temp" : null;
+  /** Starting point for +/-: the override target, else the live target, else a preset. */
+  private _baseTarget(room: Room, rs: RoomStatus | undefined): number {
+    return (
+      rs?.override?.target ??
+      rs?.target ??
+      (room.mode === "eco" || rs?.scheduled_mode === "eco" ? room.eco_temp : room.comfort_temp)
+    );
   }
 
-  private _nudge(room: Room, delta: number): void {
-    const key = this._presetKey(room);
-    if (!key || !room.id) return;
+  /** +/- override the target; pointless while off, window open or on holiday. */
+  private _canAdjust(room: Room, eff: EffectiveMode): boolean {
+    return this.isAdmin && room.mode !== "off" && !["off", "window", "holiday"].includes(eff);
+  }
+
+  private _nudge(room: Room, rs: RoomStatus | undefined, delta: number): void {
+    if (!room.id) return;
     const id = room.id;
-    const current = this._pending[id] ?? room[key];
+    const current = this._pending[id] ?? this._baseTarget(room, rs);
     const next = Math.min(MAX_TEMP, Math.max(MIN_TEMP, Math.round((current + delta) / TEMP_STEP) * TEMP_STEP));
     this._pending = { ...this._pending, [id]: next };
     clearTimeout(this._timers.get(id));
@@ -242,13 +360,13 @@ export class AdlarHubOverview extends LitElement {
 
   private async _commitTarget(roomId: string): Promise<void> {
     const value = this._pending[roomId];
-    const room = this.config.rooms.find((r) => r.id === roomId);
-    const key = room && this._presetKey(room);
-    if (value === undefined || !room || !key) return;
+    if (value === undefined) return;
     this._inflight.add(roomId);
     try {
-      const saved = await saveRoom(this.hass, this.entryId, { ...room, [key]: value });
-      fireEvent(this, "room-saved", { room: saved });
+      await setOverride(this.hass, this.entryId, roomId, {
+        target: value,
+        duration: this.config.settings.override_default,
+      });
     } catch (err) {
       this._error(err);
       this._dropPending([roomId]);
@@ -260,13 +378,13 @@ export class AdlarHubOverview extends LitElement {
   private _renderRoom(room: Room, rs: RoomStatus | undefined): TemplateResult {
     const id = room.id ?? "";
     const titleId = `room-${id}`;
-    const eff: EffectiveMode = rs?.effective_mode ?? room.mode;
-    const key = this._presetKey(room);
+    const eff: EffectiveMode =
+      rs?.effective_mode ?? (room.mode === "auto" ? "eco" : room.mode);
     const pending = this._pending[id];
-    const target = pending ?? rs?.target ?? (key ? room[key] : null);
+    const target = pending ?? rs?.target ?? null;
     const boosting = eff === "boost";
     const boostUntil = parseTime(rs?.boost_until);
-    const canAdjust = this.isAdmin && key !== null;
+    const canAdjust = this._canAdjust(room, eff);
     const name = rs?.name ?? room.name;
     const editHref = `${this.basePath}/room/${encodeURIComponent(id)}`;
 
@@ -300,26 +418,29 @@ export class AdlarHubOverview extends LitElement {
             type="button"
             aria-label="Lower target"
             ?disabled=${!canAdjust || (target ?? MIN_TEMP) <= MIN_TEMP}
-            @click=${() => this._nudge(room, -TEMP_STEP)}
+            @click=${() => this._nudge(room, rs, -TEMP_STEP)}
           >
             ${icon(mdiMinus)}
           </button>
           <output aria-live="polite" class=${pending !== undefined ? "pending" : ""}>
             <span class="visually-hidden">Target</span>
-            ${eff === "off" || eff === "window" ? "Off" : fmtTemp(this.hass, target)}
+            ${pending === undefined && (eff === "off" || eff === "window")
+              ? "Off"
+              : fmtTemp(this.hass, target)}
           </output>
           <button
             class="icon-btn"
             type="button"
             aria-label="Raise target"
             ?disabled=${!canAdjust || (target ?? MAX_TEMP) >= MAX_TEMP}
-            @click=${() => this._nudge(room, TEMP_STEP)}
+            @click=${() => this._nudge(room, rs, TEMP_STEP)}
           >
             ${icon(mdiPlus)}
           </button>
         </div>
       </div>
 
+      ${this._renderSchedule(room, rs, name)}
       ${this._renderBar(rs?.valve_pct ?? null, `Valve opening in ${name}`)}
       <p class="muted small valve-text">
         Valve ${fmtNum(this.hass, rs?.valve_pct, 0, "%")}
@@ -329,8 +450,8 @@ export class AdlarHubOverview extends LitElement {
       <div class="room-actions">
         <fieldset class="modes" ?disabled=${!this.isAdmin || this._busy[`mode-${id}`]}>
           <legend class="visually-hidden">Mode for ${name}</legend>
-          ${(["comfort", "eco", "off"] as RoomMode[]).map(
-            (m) => html`<label class="seg">
+          ${ROOM_MODES.map(
+            ({ mode: m, label }) => html`<label class="seg">
               <input
                 type="radio"
                 name=${`mode-${id}`}
@@ -342,7 +463,7 @@ export class AdlarHubOverview extends LitElement {
                     fireEvent(this, "room-saved", { room: { ...room, mode: m } });
                   })}
               />
-              <span>${MODE_LABEL[m]}</span>
+              <span>${label}</span>
             </label>`,
           )}
         </fieldset>
@@ -363,6 +484,55 @@ export class AdlarHubOverview extends LitElement {
         </button>
       </div>
     </li>`;
+  }
+
+  private _renderSchedule(
+    room: Room,
+    rs: RoomStatus | undefined,
+    name: string,
+  ): TemplateResult | typeof nothing {
+    const id = room.id ?? "";
+    const ov = rs?.override ?? null;
+    const next = rs?.next_change ?? null;
+    if (!ov && !next) return nothing;
+    const ovUntil = parseTime(ov?.until);
+    const ovWhat =
+      ov?.target !== null && ov?.target !== undefined
+        ? fmtTemp(this.hass, ov.target)
+        : ov?.mode
+          ? (MODE_LABEL[ov.mode] ?? ov.mode)
+          : "";
+    return html`<div class="sched-lines small">
+      ${ov
+        ? html`<p class="override">
+            <span
+              >Override${ovWhat ? html` ${ovWhat}` : nothing}
+              ${ovUntil ? html`until ${fmtWhen(this.hass, ovUntil)}` : "until cleared"}</span
+            >
+            ${this.isAdmin
+              ? html`<button
+                  class="icon-btn clear"
+                  type="button"
+                  aria-label=${`Clear override in ${name}`}
+                  ?disabled=${this._busy[`ov-${id}`]}
+                  @click=${() =>
+                    this._run(`ov-${id}`, async () => {
+                      this._dropPending([id]);
+                      await clearOverride(this.hass, this.entryId, id);
+                    })}
+                >
+                  ${icon(mdiClose)}
+                </button>`
+              : nothing}
+          </p>`
+        : nothing}
+      ${next
+        ? html`<p class="muted">
+            ${rs?.scheduled_mode ? html`Schedule: ${MODE_LABEL[rs.scheduled_mode]} · ` : nothing}Next:
+            ${MODE_LABEL[next.mode] ?? next.mode} at ${fmtWhen(this.hass, parseTime(next.at))}
+          </p>`
+        : nothing}
+    </div>`;
   }
 
   private _navigateClick(e: MouseEvent, href: string): void {
@@ -580,8 +750,64 @@ export class AdlarHubOverview extends LitElement {
         background: var(--_heat);
         color: #fff;
       }
-      .chip.mode-window {
+      .chip.mode-window,
+      .chip.mode-override {
         background: color-mix(in srgb, var(--_accent) 18%, transparent);
+      }
+      .chip.mode-away,
+      .chip.mode-holiday,
+      .chip.presence.away {
+        background: color-mix(in srgb, var(--_warn) 22%, transparent);
+      }
+      .chip.presence {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 0.875rem;
+        padding: 4px 10px;
+      }
+      .away {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        margin-block-start: 12px;
+        padding-block-start: 12px;
+        border-block-start: 1px solid var(--_divider);
+      }
+      .holiday {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        gap: 8px 16px;
+        flex: 1 1 20rem;
+      }
+      .holiday .until {
+        inline-size: min(100%, 15rem);
+      }
+      .holiday .hint {
+        margin: 0;
+        flex-basis: 100%;
+      }
+      .sched-lines p {
+        margin: 0;
+      }
+      .override {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        color: var(--_accent);
+        font-weight: 500;
+      }
+      .override .clear {
+        inline-size: 32px;
+        block-size: 32px;
+        color: var(--_fg2);
+      }
+      .override .clear .icon {
+        inline-size: 18px;
+        block-size: 18px;
       }
       .temps {
         display: flex;

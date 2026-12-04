@@ -19,10 +19,18 @@ import { fireEvent, haDefined, icon, navigate } from "./util";
 import "./overview";
 import "./room-editor";
 import "./settings";
+import "./schedule-editor";
 
 const ENTRY_KEY = "adlar-heating-panel:entry";
 
-type View = { name: "overview" } | { name: "settings" } | { name: "room"; roomId: string | null };
+type View =
+  | { name: "overview" }
+  | { name: "settings" }
+  | { name: "room"; roomId: string | null }
+  | { name: "schedule"; roomId: string | null };
+
+const RETRY_MIN_MS = 1000;
+const RETRY_MAX_MS = 30000;
 
 const readStoredEntry = (): string | null => {
   try {
@@ -51,6 +59,8 @@ export class AdlarHeatingPanel extends LitElement {
   declare private _status: HubStatus | null;
   declare private _error: string;
   declare private _loadError: string;
+  /** Set while the live status subscription is being re-established. */
+  declare private _reconnecting: boolean;
   /** Used only when HA does not pass a route (should not happen in a panel). */
   declare private _localPath: string;
 
@@ -65,12 +75,25 @@ export class AdlarHeatingPanel extends LitElement {
     _status: { state: true },
     _error: { state: true },
     _loadError: { state: true },
+    _reconnecting: { state: true },
     _localPath: { state: true },
   };
 
   private _unsub: Promise<UnsubscribeFunc> | null = null;
   private _subscribedEntry: string | null = null;
   private _entriesRequested = false;
+  private _retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private _retryDelay = 0;
+  /** Re-fetch the config on the next status push (after a resubscribe). */
+  private _refreshOnStatus = false;
+  private _configVersion: number | undefined;
+  private _configSeq = 0;
+  private readonly _onReady = (): void => {
+    // HA websocket reconnected: the hub may have reloaded meanwhile, so start afresh.
+    this._retryDelay = 0;
+    this._resubscribe();
+  };
+  private _readyConn: HomeAssistant["connection"] | null = null;
 
   constructor() {
     super();
@@ -82,6 +105,7 @@ export class AdlarHeatingPanel extends LitElement {
     this._error = "";
     this._loadError = "";
     this._localPath = "";
+    this._reconnecting = false;
     watchHaElements(this);
   }
 
@@ -93,13 +117,25 @@ export class AdlarHeatingPanel extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    clearTimeout(this._retryTimer);
+    this._retryTimer = undefined;
     this._unsubscribe();
+    this._readyConn?.removeEventListener?.("ready", this._onReady);
+    this._readyConn = null;
   }
 
   protected override willUpdate(changed: PropertyValues<this>): void {
-    if (changed.has("hass") && this.hass && !this._entriesRequested) {
-      this._entriesRequested = true;
-      void this._loadEntries();
+    if (changed.has("hass") && this.hass) {
+      if (!this._entriesRequested) {
+        this._entriesRequested = true;
+        void this._loadEntries();
+      }
+      const conn = this.hass.connection;
+      if (this.isConnected && conn !== this._readyConn) {
+        this._readyConn?.removeEventListener?.("ready", this._onReady);
+        conn.addEventListener?.("ready", this._onReady);
+        this._readyConn = conn;
+      }
     }
   }
 
@@ -123,32 +159,89 @@ export class AdlarHeatingPanel extends LitElement {
     this._config = null;
     this._status = null;
     this._loadError = "";
+    this._configVersion = undefined;
+    this._retryDelay = 0;
     storeEntry(entryId);
-    this._subscribe();
+    this._resubscribe();
+    await this._loadConfig(true);
+  }
+
+  /** Fetch the config; the latest request wins. `initial` shows failures as a load error. */
+  private async _loadConfig(initial = false): Promise<void> {
+    const entryId = this._entryId;
+    if (!entryId) return;
+    const seq = ++this._configSeq;
     try {
       const config = await fetchConfig(this.hass, entryId);
-      if (this._entryId === entryId) this._config = config;
+      if (seq === this._configSeq && this._entryId === entryId) {
+        this._config = config;
+        this._loadError = "";
+      }
     } catch (err) {
-      if (this._entryId === entryId) this._loadError = errorMessage(err);
+      if (seq !== this._configSeq || this._entryId !== entryId) return;
+      if (initial || !this._config) this._loadError = errorMessage(err);
+      // Later refreshes keep the last known config; the next status push retries.
+      else this._refreshOnStatus = true;
     }
+  }
+
+  private _onStatus(status: HubStatus): void {
+    if (this._reconnecting) this._reconnecting = false;
+    this._retryDelay = 0;
+    const version = status.config_version;
+    const changed =
+      version !== undefined && this._configVersion !== undefined && version !== this._configVersion;
+    this._configVersion = version;
+    if (this._refreshOnStatus || changed) {
+      this._refreshOnStatus = false;
+      void this._loadConfig();
+    }
+    this._status = status;
   }
 
   private _subscribe(): void {
     const entryId = this._entryId;
-    if (!entryId || !this.hass || (this._unsub && this._subscribedEntry === entryId)) return;
+    if (!entryId || !this.hass || !this.isConnected) return;
+    if (this._unsub && this._subscribedEntry === entryId) return;
     this._unsubscribe();
+    clearTimeout(this._retryTimer);
+    this._retryTimer = undefined;
     this._subscribedEntry = entryId;
-    const unsub = subscribeStatus(this.hass, entryId, (status) => {
-      if (this._subscribedEntry === entryId) this._status = status;
+    const unsub = subscribeStatus(this.hass, entryId, (msg) => {
+      if (this._unsub !== unsub) return;
+      if (msg.closed || !msg.status) this._lost(unsub);
+      else this._onStatus(msg.status);
     });
     this._unsub = unsub;
-    unsub.catch((err: unknown) => {
-      if (this._unsub === unsub) {
-        this._unsub = null;
-        this._subscribedEntry = null;
-        this._error = `Live status unavailable: ${errorMessage(err)}`;
-      }
+    unsub.catch(() => {
+      if (this._unsub === unsub) this._lost(unsub);
     });
+  }
+
+  /** Drop the current subscription and subscribe again now (config re-fetched on first push). */
+  private _resubscribe(): void {
+    this._unsubscribe();
+    this._refreshOnStatus = this._config !== null;
+    this._subscribe();
+  }
+
+  /** The subscription ended or failed: retry with exponential backoff and jitter. */
+  private _lost(unsub: Promise<UnsubscribeFunc>): void {
+    if (this._unsub !== unsub) return;
+    this._unsub = null;
+    this._subscribedEntry = null;
+    unsub.then((fn) => fn()).catch(() => undefined);
+    this._reconnecting = true;
+    this._refreshOnStatus = true;
+    this._retryDelay = this._retryDelay
+      ? Math.min(this._retryDelay * 2, RETRY_MAX_MS)
+      : RETRY_MIN_MS;
+    const delay = this._retryDelay * (0.8 + Math.random() * 0.4);
+    clearTimeout(this._retryTimer);
+    this._retryTimer = setTimeout(() => {
+      this._retryTimer = undefined;
+      this._subscribe();
+    }, delay);
   }
 
   private _unsubscribe(): void {
@@ -186,6 +279,9 @@ export class AdlarHeatingPanel extends LitElement {
   private _view(): View {
     const parts = this._path.split("/").filter(Boolean);
     if (parts[0] === "settings") return { name: "settings" };
+    if (parts[0] === "schedule") {
+      return { name: "schedule", roomId: parts[1] ? decodeURIComponent(parts[1]) : null };
+    }
     if (parts[0] === "room") {
       const id = parts[1] ? decodeURIComponent(parts[1]) : "new";
       return { name: "room", roomId: id === "new" ? null : id };
@@ -193,12 +289,13 @@ export class AdlarHeatingPanel extends LitElement {
     return { name: "overview" };
   }
 
-  private _go(path: string): void {
+  private _go(path: string, keepFocus = false): void {
     if (this.route) {
       navigate(path);
     } else {
       this._localPath = path.slice(this._basePath.length);
     }
+    if (keepFocus) return;
     // Move focus to the new view's main region for keyboard and screen reader users.
     void this.updateComplete.then(() =>
       this.renderRoot.querySelector<HTMLElement>("main")?.focus({ preventScroll: false }),
@@ -231,7 +328,8 @@ export class AdlarHeatingPanel extends LitElement {
   private _renderHeader(view: View): TemplateResult {
     const base = this._basePath;
     const tabs = [
-      { href: base || "/", label: "Overview", current: view.name !== "settings" },
+      { href: base || "/", label: "Overview", current: view.name === "overview" || view.name === "room" },
+      { href: `${base}/schedule`, label: "Schedule", current: view.name === "schedule" },
       { href: `${base}/settings`, label: "Settings", current: view.name === "settings" },
     ];
     const entries = this._entries ?? [];
@@ -296,6 +394,15 @@ export class AdlarHeatingPanel extends LitElement {
           .config=${this._config}
           .isAdmin=${isAdmin}
         ></adlar-hub-settings>`;
+      case "schedule":
+        return html`<adlar-schedule-editor
+          .hass=${this.hass}
+          .entryId=${this._entryId}
+          .config=${this._config}
+          .roomId=${view.roomId}
+          .isAdmin=${isAdmin}
+          .basePath=${this._basePath}
+        ></adlar-schedule-editor>`;
       case "room":
         return html`<adlar-room-editor
           .hass=${this.hass}
@@ -325,7 +432,8 @@ export class AdlarHeatingPanel extends LitElement {
       <main
         tabindex="-1"
         @hub-error=${(e: CustomEvent<{ message: string }>) => (this._error = e.detail.message)}
-        @hub-navigate=${(e: CustomEvent<{ path: string }>) => this._go(e.detail.path)}
+        @hub-navigate=${(e: CustomEvent<{ path: string; keepFocus?: boolean }>) =>
+          this._go(e.detail.path, e.detail.keepFocus)}
         @config-changed=${(e: CustomEvent<{ config: HubConfig }>) => (this._config = e.detail.config)}
         @room-saved=${(e: CustomEvent<{ room: Room }>) => this._onRoomSaved(e.detail.room)}
         @room-deleted=${(e: CustomEvent<{ roomId: string }>) => this._onRoomDeleted(e.detail.roomId)}
@@ -343,6 +451,9 @@ export class AdlarHeatingPanel extends LitElement {
               </button>
             </div>`
           : nothing}</div>
+        <p class="reconnect muted" role="status">${this._reconnecting
+          ? "Live status lost; reconnecting to the heating hub…"
+          : ""}</p>
         ${this._renderBody(view)}
       </main>
     `;
@@ -426,8 +537,12 @@ export class AdlarHeatingPanel extends LitElement {
       main:focus {
         outline: none;
       }
-      .alert-slot:empty {
+      .alert-slot:empty,
+      .reconnect:empty {
         display: none;
+      }
+      .reconnect {
+        margin: 0;
       }
       .banner p {
         margin: 0;

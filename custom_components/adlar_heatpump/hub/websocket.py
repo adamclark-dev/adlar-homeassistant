@@ -3,7 +3,10 @@
 Every command except ``entries`` takes ``entry_id`` (an Aurora config entry with a hub).
 Writes need an admin user. Errors: ``not_found`` (entry / hub / room), ``invalid_format``
 (validation, message ``<field>: <reason>``). ``subscribe`` sends ``{"status": HubStatus}`` at
-once and on every change, at most once per second.
+once and on every change, at most once per second. When the hub stops (entry unloaded or
+reloaded, Home Assistant stopping) the subscription is closed: an event
+``{"closed": true, "reason": "hub_stopped"}`` followed by an error result (code
+``hub_stopped``); the panel subscribes again and re-fetches the configuration.
 """
 
 from __future__ import annotations
@@ -19,7 +22,14 @@ from homeassistant.helpers.event import async_call_later
 import probatio
 
 from ..const import DOMAIN
-from ..core.hub.model import ROOM_MODES, HubValidationError
+from ..core.hub.errors import HubValidationError
+from ..core.hub.model import (
+    OVERRIDE_DURATIONS,
+    OVERRIDE_MODES,
+    ROOM_MODES,
+    ROOM_TEMP_MAX,
+    ROOM_TEMP_MIN,
+)
 from .const import STATUS_THROTTLE
 
 if TYPE_CHECKING:
@@ -222,6 +232,70 @@ async def ws_room_mode(
 
 @websocket_api.websocket_command(
     {
+        probatio.Required("type"): f"{PREFIX}/room/override",
+        probatio.Required("entry_id"): str,
+        probatio.Required("room_id"): str,
+        probatio.Optional("target"): probatio.All(
+            probatio.Coerce(float), probatio.Range(min=ROOM_TEMP_MIN, max=ROOM_TEMP_MAX)
+        ),
+        probatio.Optional("mode"): probatio.In(OVERRIDE_MODES),
+        probatio.Optional("duration"): probatio.In(OVERRIDE_DURATIONS),
+        probatio.Optional("clear"): bool,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_room_override(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Override a room's target / mode (duration default: the setting); ``clear`` removes it."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    try:
+        if msg.get("clear"):
+            room = await hub.async_clear_override(msg["room_id"])
+        else:
+            room = await hub.async_set_override(
+                msg["room_id"],
+                target=msg.get("target"),
+                mode=msg.get("mode"),
+                duration=msg.get("duration"),
+            )
+    except KeyError:
+        _room_not_found(connection, msg)
+        return
+    except HubValidationError as err:
+        _invalid(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {"room": room.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/holiday/set",
+        probatio.Required("entry_id"): str,
+        probatio.Required("enabled"): bool,
+        probatio.Optional("until"): probatio.Any(None, str),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_holiday_set(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Holiday mode on (until an ISO date-time; none = indefinite) or off."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    try:
+        await hub.async_set_holiday(msg["enabled"], msg.get("until"))
+    except HubValidationError as err:
+        _invalid(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {"config": hub.config.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
         probatio.Required("type"): f"{PREFIX}/area/suggest",
         probatio.Required("entry_id"): str,
         probatio.Required("area_id"): str,
@@ -276,13 +350,31 @@ def ws_subscribe(
             pending.append(async_call_later(hass, wait, delayed))
 
     remove = hub.async_add_status_listener(on_change)
+    remove_closer: list[CALLBACK_TYPE] = []
 
     @callback
     def unsubscribe() -> None:
         remove()
+        while remove_closer:
+            remove_closer.pop()()
         while pending:
             pending.pop()()
 
+    @callback
+    def close() -> None:
+        """Tell the panel the hub stopped, then end the subscription."""
+        if connection.subscriptions.pop(msg_id, None) is None:
+            return
+        remove_closer.clear()  # the hub is already dropping its closers
+        unsubscribe()
+        connection.send_message(
+            websocket_api.event_message(msg_id, {"closed": True, "reason": "hub_stopped"})
+        )
+        connection.send_message(
+            websocket_api.error_message(msg_id, "hub_stopped", "The heating hub stopped")
+        )
+
+    remove_closer.append(hub.async_add_closer(close))
     connection.subscriptions[msg_id] = unsubscribe
     connection.send_result(msg_id)
     send()
@@ -297,6 +389,8 @@ HANDLERS: tuple[Handler, ...] = (
     ws_room_delete,
     ws_room_boost,
     ws_room_mode,
+    ws_room_override,
+    ws_holiday_set,
     ws_area_suggest,
     ws_subscribe,
 )

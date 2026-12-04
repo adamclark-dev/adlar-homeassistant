@@ -541,6 +541,21 @@
         "online": "online",
         "offline": "offline"
       }
+    },
+    "hub_override_mode": {
+      "options": {
+        "comfort": "Comfort",
+        "eco": "Eco",
+        "off": "Off"
+      }
+    },
+    "hub_override_duration": {
+      "options": {
+        "next_change": "Until the next schedule change",
+        "2h": "2 hours",
+        "4h": "4 hours",
+        "permanent": "Permanent (until cleared)"
+      }
     }
   },
   "entity": {
@@ -574,6 +589,14 @@
       },
       "hub_window_open": {
         "name": "Window open"
+      },
+      "hub_someone_home": {
+        "name": "Someone home",
+        "state_attributes": {
+          "away_since": {
+            "name": "Away since"
+          }
+        }
       }
     },
     "climate": {
@@ -598,10 +621,33 @@
             }
           },
           "effective_mode": {
-            "name": "Effective mode"
+            "name": "Effective mode",
+            "state": {
+              "comfort": "Comfort",
+              "eco": "Eco",
+              "off": "Off",
+              "boost": "Boost",
+              "window": "Window open",
+              "away": "Away",
+              "holiday": "Holiday",
+              "override": "Override"
+            }
           },
           "boost_until": {
             "name": "Boost until"
+          },
+          "next_change": {
+            "name": "Next change"
+          },
+          "next_change_mode": {
+            "name": "Next mode",
+            "state": {
+              "comfort": "Comfort",
+              "eco": "Eco"
+            }
+          },
+          "override_until": {
+            "name": "Override until"
           }
         }
       }
@@ -1186,6 +1232,14 @@
       },
       "heating_hub": {
         "name": "Heating hub"
+      },
+      "hub_holiday": {
+        "name": "Holiday mode",
+        "state_attributes": {
+          "until": {
+            "name": "Until"
+          }
+        }
       }
     },
     "water_heater": {
@@ -1274,6 +1328,15 @@
     },
     "adaptive_start_failed": {
       "message": "Adaptive control cannot start: {error}"
+    },
+    "hub_unavailable": {
+      "message": "The heating hub is not available for {name}."
+    },
+    "no_hub_room": {
+      "message": "Select one or more heating hub room thermostats."
+    },
+    "invalid_hub_input": {
+      "message": "Invalid heating hub input: {error}"
     }
   },
   "issues": {
@@ -1451,6 +1514,50 @@
         "config_entry_id": {
           "name": "Config entry",
           "description": "Alternative to the device: the heat pump config entry."
+        }
+      }
+    },
+    "hub_set_override": {
+      "name": "Set room override",
+      "description": "Temporarily overrides the target temperature or mode of heating hub rooms.",
+      "fields": {
+        "temperature": {
+          "name": "Temperature",
+          "description": "Target temperature during the override."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "Comfort, eco or off during the override (a temperature takes precedence over comfort / eco)."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "How long the override lasts (default: the hub's override setting)."
+        }
+      }
+    },
+    "hub_clear_override": {
+      "name": "Clear room override",
+      "description": "Ends the override of heating hub rooms; they follow their mode and schedule again."
+    },
+    "hub_set_holiday": {
+      "name": "Set holiday mode",
+      "description": "Switches the heating hub's holiday mode on (every room at the holiday temperature) or off.",
+      "fields": {
+        "device_id": {
+          "name": "Heat pump",
+          "description": "The heat pump device (optional with a single heat pump)."
+        },
+        "config_entry_id": {
+          "name": "Config entry",
+          "description": "Alternative to the device: the heat pump config entry."
+        },
+        "enabled": {
+          "name": "Enabled",
+          "description": "Holiday mode on or off."
+        },
+        "until": {
+          "name": "Until",
+          "description": "End of the holiday (local time); empty = until switched off."
         }
       }
     }

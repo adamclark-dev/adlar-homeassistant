@@ -541,6 +541,21 @@
         "online": "online",
         "offline": "offline"
       }
+    },
+    "hub_override_mode": {
+      "options": {
+        "comfort": "Comfort",
+        "eco": "Eco",
+        "off": "Uit"
+      }
+    },
+    "hub_override_duration": {
+      "options": {
+        "next_change": "Tot de volgende schemawijziging",
+        "2h": "2 uur",
+        "4h": "4 uur",
+        "permanent": "Permanent (tot opgeheven)"
+      }
     }
   },
   "entity": {
@@ -574,6 +589,14 @@
       },
       "hub_window_open": {
         "name": "Raam open"
+      },
+      "hub_someone_home": {
+        "name": "Iemand thuis",
+        "state_attributes": {
+          "away_since": {
+            "name": "Weg sinds"
+          }
+        }
       }
     },
     "climate": {
@@ -598,10 +621,33 @@
             }
           },
           "effective_mode": {
-            "name": "Effectieve modus"
+            "name": "Effectieve modus",
+            "state": {
+              "comfort": "Comfort",
+              "eco": "Eco",
+              "off": "Uit",
+              "boost": "Boost",
+              "window": "Raam open",
+              "away": "Afwezig",
+              "holiday": "Vakantie",
+              "override": "Handmatig"
+            }
           },
           "boost_until": {
             "name": "Boost tot"
+          },
+          "next_change": {
+            "name": "Volgende wijziging"
+          },
+          "next_change_mode": {
+            "name": "Volgende modus",
+            "state": {
+              "comfort": "Comfort",
+              "eco": "Eco"
+            }
+          },
+          "override_until": {
+            "name": "Handmatig tot"
           }
         }
       }
@@ -1186,6 +1232,14 @@
       },
       "heating_hub": {
         "name": "Verwarmingshub"
+      },
+      "hub_holiday": {
+        "name": "Vakantiemodus",
+        "state_attributes": {
+          "until": {
+            "name": "Tot"
+          }
+        }
       }
     },
     "water_heater": {
@@ -1274,6 +1328,15 @@
     },
     "adaptive_start_failed": {
       "message": "Adaptieve regeling kan niet starten: {error}"
+    },
+    "hub_unavailable": {
+      "message": "De verwarmingshub is niet beschikbaar voor {name}."
+    },
+    "no_hub_room": {
+      "message": "Kies een of meer kamerthermostaten van de verwarmingshub."
+    },
+    "invalid_hub_input": {
+      "message": "Ongeldige invoer voor de verwarmingshub: {error}"
     }
   },
   "issues": {
@@ -1451,6 +1514,50 @@
         "config_entry_id": {
           "name": "Configuratie-item",
           "description": "Alternatief voor het apparaat: het configuratie-item van de warmtepomp."
+        }
+      }
+    },
+    "hub_set_override": {
+      "name": "Kamer handmatig instellen",
+      "description": "Overschrijft tijdelijk de doeltemperatuur of modus van kamers van de verwarmingshub.",
+      "fields": {
+        "temperature": {
+          "name": "Temperatuur",
+          "description": "Doeltemperatuur tijdens de handmatige instelling."
+        },
+        "mode": {
+          "name": "Modus",
+          "description": "Comfort, eco of uit tijdens de handmatige instelling (een temperatuur gaat voor comfort / eco)."
+        },
+        "duration": {
+          "name": "Duur",
+          "description": "Hoe lang de handmatige instelling duurt (standaard: de instelling van de hub)."
+        }
+      }
+    },
+    "hub_clear_override": {
+      "name": "Handmatige instelling opheffen",
+      "description": "Beëindigt de handmatige instelling van kamers; ze volgen weer hun modus en schema."
+    },
+    "hub_set_holiday": {
+      "name": "Vakantiemodus instellen",
+      "description": "Zet de vakantiemodus van de verwarmingshub aan (alle kamers op de vakantietemperatuur) of uit.",
+      "fields": {
+        "device_id": {
+          "name": "Warmtepomp",
+          "description": "Het warmtepompapparaat (optioneel bij één warmtepomp)."
+        },
+        "config_entry_id": {
+          "name": "Configuratie-item",
+          "description": "Alternatief voor het apparaat: het configuratie-item van de warmtepomp."
+        },
+        "enabled": {
+          "name": "Aan",
+          "description": "Vakantiemodus aan of uit."
+        },
+        "until": {
+          "name": "Tot",
+          "description": "Einde van de vakantie (lokale tijd); leeg = tot uitgezet."
         }
       }
     }

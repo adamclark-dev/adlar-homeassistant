@@ -57,6 +57,12 @@
         "state": {
           "on": "mdi:window-open-variant"
         }
+      },
+      "hub_someone_home": {
+        "default": "mdi:home-outline",
+        "state": {
+          "on": "mdi:home-account"
+        }
       }
     },
     "climate": {
@@ -399,6 +405,12 @@
         "state": {
           "on": "mdi:home-thermometer"
         }
+      },
+      "hub_holiday": {
+        "default": "mdi:airplane-off",
+        "state": {
+          "on": "mdi:airplane"
+        }
       }
     },
     "water_heater": {
@@ -451,6 +463,15 @@
     },
     "force_insight_analysis": {
       "service": "mdi:lightbulb-on-outline"
+    },
+    "hub_set_override": {
+      "service": "mdi:thermostat"
+    },
+    "hub_clear_override": {
+      "service": "mdi:thermostat-auto"
+    },
+    "hub_set_holiday": {
+      "service": "mdi:airplane"
     }
   }
 }

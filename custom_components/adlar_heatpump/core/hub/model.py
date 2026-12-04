@@ -4,18 +4,28 @@ The configuration is edited over the websocket API and persisted in a ``Store``.
 strict (``HubValidationError`` names the offending field) so the API can report bad input;
 :meth:`HubConfig.from_dict` is lenient for stored data and drops what it cannot parse.
 Room ids are passed in by the caller (no randomness here).
+
+0.7.0: room mode ``auto`` (follow the week :class:`~.schedule.Schedule`), ``use_presence``,
+presence / away / holiday / override settings and the house holiday mode.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from datetime import UTC, datetime, tzinfo
 import math
 import re
 from typing import Any, Final
 
+from .errors import HubValidationError
+from .schedule import Schedule
+
 FLOW_CONTROL_MODES: Final = ("valve_led", "deficit", "off")
-ROOM_MODES: Final = ("comfort", "eco", "off")
+ROOM_MODES: Final = ("auto", "comfort", "eco", "off")
+OVERRIDE_MODES: Final = ("comfort", "eco", "off")
+OVERRIDE_DURATIONS: Final = ("next_change", "2h", "4h", "permanent")
+PRESENCE_DOMAINS: Final = ("person", "device_tracker", "binary_sensor")
 MAX_ROOMS: Final = 50
 MAX_NAME_LENGTH: Final = 64
 ROOM_TEMP_MIN: Final = 5.0
@@ -34,16 +44,10 @@ SETTING_RANGES: Final[dict[str, tuple[type, float, float]]] = {
     "window_close_delay_s": (int, 0, 3600),
     "boost_minutes": (int, 5, 1440),
     "boost_delta_c": (float, 0.5, 5.0),
+    "away_temp": (float, 5.0, 30.0),
+    "away_delay_min": (int, 0, 1440),
+    "holiday_temp": (float, 5.0, 30.0),
 }
-
-
-class HubValidationError(ValueError):
-    """Invalid hub configuration input."""
-
-    def __init__(self, field_name: str, message: str) -> None:
-        """Store the field and a readable message."""
-        super().__init__(f"{field_name}: {message}")
-        self.field = field_name
 
 
 def _number(name: str, value: Any, kind: type, lo: float, hi: float) -> float | int:
@@ -93,10 +97,22 @@ class HubSettings:
     window_close_delay_s: int = 120
     boost_minutes: int = 60
     boost_delta_c: float = 2.0
+    away_temp: float = 16.0
+    away_delay_min: int = 15
+    presence_entities: list[str] = field(default_factory=list)
+    holiday_temp: float = 12.0
+    override_default: str = "next_change"
 
     def to_dict(self) -> dict[str, Any]:
         """JSON form."""
-        return {f.name: getattr(self, f.name) for f in fields(self)}
+        values = {f.name: getattr(self, f.name) for f in fields(self)}
+        values["presence_entities"] = list(self.presence_entities)
+        return values
+
+    @property
+    def presence_configured(self) -> bool:
+        """Presence entities are set (else the house always counts as home)."""
+        return bool(self.presence_entities)
 
     def merged(self, data: Mapping[str, Any]) -> HubSettings:
         """Return a copy with ``data`` applied (partial updates allowed); strict."""
@@ -106,6 +122,12 @@ class HubSettings:
                 if value not in FLOW_CONTROL_MODES:
                     raise HubValidationError(key, f"must be one of {', '.join(FLOW_CONTROL_MODES)}")
                 values[key] = value
+            elif key == "override_default":
+                if value not in OVERRIDE_DURATIONS:
+                    raise HubValidationError(key, f"must be one of {', '.join(OVERRIDE_DURATIONS)}")
+                values[key] = value
+            elif key == "presence_entities":
+                values[key] = _entity_list(key, value, PRESENCE_DOMAINS)
             elif key in SETTING_RANGES:
                 kind, lo, hi = SETTING_RANGES[key]
                 values[key] = _number(key, value, kind, lo, hi)
@@ -143,6 +165,8 @@ class Room:
     mode: str = "comfort"
     weight: float = 1.0
     trv_compensation: bool = True
+    schedule: Schedule = field(default_factory=Schedule)
+    use_presence: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         """JSON form."""
@@ -159,6 +183,8 @@ class Room:
             "mode": self.mode,
             "weight": self.weight,
             "trv_compensation": self.trv_compensation,
+            "schedule": self.schedule.to_dict(),
+            "use_presence": self.use_presence,
         }
 
     @classmethod
@@ -212,6 +238,10 @@ class Room:
         compensation = values.get("trv_compensation", True)
         if not isinstance(compensation, bool):
             raise HubValidationError("trv_compensation", "must be true or false")
+        schedule = Schedule.parse(values.get("schedule"))
+        use_presence = values.get("use_presence", True)
+        if not isinstance(use_presence, bool):
+            raise HubValidationError("use_presence", "must be true or false")
 
         return cls(
             id=room_id,
@@ -226,7 +256,88 @@ class Room:
             mode=mode,
             weight=float(weight),
             trv_compensation=compensation,
+            schedule=schedule,
+            use_presence=use_presence,
         )
+
+
+def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
+    """Migrate the hub Store data to the current version (2).
+
+    v1 -> v2 (0.7.0): rooms keep their manual mode and get an empty schedule and
+    ``use_presence``; the house gets a disabled holiday; room runtime has no overrides.
+    """
+    result: dict[str, Any] = dict(data) if isinstance(data, Mapping) else {}
+    if old_version < 2:
+        config = dict(result.get("config") or {})
+        rooms = []
+        for raw in config.get("rooms") or []:
+            if isinstance(raw, Mapping):
+                room = dict(raw)
+                room.setdefault("schedule", Schedule().to_dict())
+                room.setdefault("use_presence", True)
+                rooms.append(room)
+        config["rooms"] = rooms
+        config.setdefault("holiday", Holiday().to_dict())
+        result["config"] = config
+    return result
+
+
+def parse_until(value: Any, tz: tzinfo) -> datetime | None:
+    """ISO 8601 date-time (naive = local time in ``tz``) -> aware UTC; None stays None."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise HubValidationError("until", "must be an ISO date-time or null")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as err:
+        raise HubValidationError("until", f"invalid date-time {value!r}") from err
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=tz)
+    return parsed.astimezone(UTC)
+
+
+@dataclass(slots=True)
+class Holiday:
+    """House holiday mode: every room at ``holiday_temp`` until ``until`` (None = indefinite)."""
+
+    enabled: bool = False
+    until: datetime | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON form (``until`` ISO 8601 UTC or null)."""
+        return {
+            "enabled": self.enabled,
+            "until": self.until.isoformat() if self.until is not None else None,
+        }
+
+    @classmethod
+    def parse(cls, enabled: Any, until: Any, *, now: datetime, tz: tzinfo) -> Holiday:
+        """Strict parse; ``until`` must lie in the future (ignored when disabled)."""
+        if not isinstance(enabled, bool):
+            raise HubValidationError("enabled", "must be true or false")
+        if not enabled:
+            return cls()
+        end = parse_until(until, tz)
+        if end is not None and end <= now:
+            raise HubValidationError("until", "must be in the future")
+        return cls(True, end)
+
+    @classmethod
+    def from_dict(cls, data: Any) -> Holiday:
+        """Lenient restore."""
+        if not isinstance(data, Mapping) or data.get("enabled") is not True:
+            return cls()
+        try:
+            until = parse_until(data.get("until"), UTC)
+        except HubValidationError:
+            until = None
+        return cls(True, until)
+
+    def active(self, now: datetime) -> bool:
+        """Return whether holiday mode is on and has not ended."""
+        return self.enabled and (self.until is None or now < self.until)
 
 
 @dataclass(slots=True)
@@ -236,6 +347,7 @@ class HubConfig:
     enabled: bool = True
     rooms: list[Room] = field(default_factory=list)
     settings: HubSettings = field(default_factory=HubSettings)
+    holiday: Holiday = field(default_factory=Holiday)
 
     def to_dict(self) -> dict[str, Any]:
         """JSON form (the websocket ``HubConfig``)."""
@@ -243,6 +355,7 @@ class HubConfig:
             "enabled": self.enabled,
             "rooms": [room.to_dict() for room in self.rooms],
             "settings": self.settings.to_dict(),
+            "holiday": self.holiday.to_dict(),
         }
 
     @classmethod
@@ -253,6 +366,7 @@ class HubConfig:
             return config
         config.enabled = data.get("enabled", True) is not False
         config.settings = HubSettings.from_dict(data.get("settings"))
+        config.holiday = Holiday.from_dict(data.get("holiday"))
         for raw in data.get("rooms") or []:
             if not isinstance(raw, Mapping) or not isinstance(raw.get("id"), str):
                 continue

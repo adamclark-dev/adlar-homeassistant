@@ -10,5 +10,5 @@
   "issue_tracker": "https://github.com/adamclark-dev/adlar-homeassistant/issues",
   "loggers": ["tinytuya"],
   "requirements": ["tinytuya==1.21.2", "tuya-device-sharing-sdk>=0.2.15"],
-  "version": "0.6.0"
+  "version": "0.7.0"
 }

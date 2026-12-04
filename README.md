@@ -296,7 +296,7 @@ your router (DHCP reservation) is still recommended.
 The **Heating** sidebar panel turns the Aurora into a room-by-room heating system. You define
 rooms; each room has thermostatic radiator valves (TRVs, any `climate` entity), optionally its
 own temperature sensor and window sensors, a comfort and an eco temperature and a mode
-(comfort / eco / off, plus a temporary boost). The hub then
+(auto = follow the week schedule, comfort, eco or off, plus a temporary boost). The hub then
 
 - sets every TRV to the room's target. With a room sensor and *TRV compensation* on, the TRV
   setpoint is raised by how much warmer the TRV reads than the room (0–5 °C), because a valve on
@@ -309,10 +309,40 @@ own temperature sensor and window sensors, a comfort and an eco temperature and 
   space heating off when no room calls for heat and on again when one does, respecting the
   minimum run and off times. Hot water keeps working while space heating is off.
 
-Each room becomes a device with a climate entity (presets comfort, eco and boost), *Calling for
-heat* and *Window open* binary sensors and a *Valve* sensor. On the heat pump device the hub adds
-a *Heating hub* switch (master switch), *Heat demand*, *Demand room* and *Flow adjustment*
-sensors. Events: `hub_heat_off` and `hub_heat_on` when the hub switches space heating.
+Each room becomes a device with a climate entity, *Calling for heat* and *Window open* binary
+sensors and a *Valve* sensor. The climate entity's HVAC modes are *Auto* (follow the schedule),
+*Heat* (manual comfort or eco, chosen by preset) and *Off*; presets comfort, eco and boost.
+Setting its temperature creates an override (see below); its attributes show the effective
+mode, the next schedule change and when an override ends. On the heat pump device the hub adds
+a *Heating hub* switch (master switch), a *Holiday mode* switch, *Heat demand*, *Demand room*
+and *Flow adjustment* sensors and, with presence entities set, a *Someone home* binary sensor.
+Events: `hub_heat_off` and `hub_heat_on` when the hub switches space heating.
+
+**Schedules.** A room in *auto* mode follows its week schedule: up to six comfort periods per
+day (`HH:MM`–`HH:MM`, `24:00` allowed as end); outside them the room uses its eco temperature.
+Edit them in the panel (**Schedule**, or the room editor), copy a day to other days or a
+schedule to other rooms. Times are local wall-clock times in Home Assistant's time zone, so a
+07:00 period starts at 07:00 on both sides of a daylight saving change.
+
+**Presence.** Pick `person`, `device_tracker` or occupancy `binary_sensor` entities in the
+panel's settings. When none of them has been home for the *away delay* (15 min by default),
+rooms with *Follow presence* on drop to the *away temperature* (16 °C); away never raises a
+room, so a room already at a lower eco temperature stays there. Unknown or unavailable
+entities count as home, so a dropped tracker never lets the house cool down. Without presence
+entities the house always counts as home.
+
+**Holiday.** Holiday mode puts every room at the *holiday temperature* (12 °C, frost
+protection) until an end time, or until switched off: from the panel, the *Holiday mode*
+switch or the `hub_set_holiday` action. It ends on its own at the end time.
+
+**Overrides.** The panel's +/− buttons, the climate entity's temperature and the
+`hub_set_override` action override a room's target (or set it to comfort, eco or off) for a
+while: until the room's next schedule change (the default, 2 h without a schedule), 2 h, 4 h or
+permanently (until cleared). Picking a mode or preset ends an override.
+
+What wins, highest first: an open window (off), the room switched off, holiday, boost, an
+override, presence away (rooms following presence), the schedule (auto) and finally the manual
+comfort or eco temperature.
 
 **Setup**
 
@@ -347,8 +377,8 @@ deficit is used instead.
    deficit. Flow control *off* leaves adaptive control untouched (the hub only drives the TRVs).
 3. Only the hub switches space heating off and on, and it only switches it on again when it
    switched it off itself: a unit you switched off or set to hot water only stays that way, and a
-   unit that is cooling is never touched. Turning the hub off switches heating back on if the hub
-   had switched it off.
+   unit that is cooling is never touched. Turning the hub off, or removing the integration,
+   switches heating back on if the hub had switched it off.
 
 **Do not combine** the hub with RoomMind, Better Thermostat or the TRVs' own schedules on the
 same TRVs: two controllers will fight. The panel warns when it detects RoomMind or Better
@@ -414,6 +444,9 @@ automation:
 | `adlar_heatpump.get_seasonal_mode` | Heating or summer season for today. |
 | `adlar_heatpump.generate_performance_report` | Performance report of the heat pump. |
 | `adlar_heatpump.force_insight_analysis` | Run the building insight analysis now. |
+| `adlar_heatpump.hub_set_override` | Override the target (`temperature`) or `mode` (comfort / eco / off) of heating hub rooms for a `duration` (`next_change`, `2h`, `4h`, `permanent`; default: the hub setting). Targets the rooms' climate entities. |
+| `adlar_heatpump.hub_clear_override` | End the override of heating hub rooms. |
+| `adlar_heatpump.hub_set_holiday` | Switch heating hub holiday mode on (optionally `until` a date-time, local time) or off. |
 
 The calculation actions return a response. Example:
 
@@ -430,6 +463,24 @@ action: adlar_heatpump.set_energy_prices
 data:
   device_id: 0123456789abcdef0123456789abcdef
   prices: [0.21, 0.19, 0.18, 0.25]
+```
+
+```yaml
+# warmer living room for two hours
+action: adlar_heatpump.hub_set_override
+target:
+  entity_id: climate.living_room
+data:
+  temperature: 22.5
+  duration: 2h
+```
+
+```yaml
+# leaving for the holidays
+action: adlar_heatpump.hub_set_holiday
+data:
+  enabled: true
+  until: "2026-12-27 16:00:00"
 ```
 
 Device-specific actions take a `device_id` (or `config_entry_id`); with only one heat pump it can

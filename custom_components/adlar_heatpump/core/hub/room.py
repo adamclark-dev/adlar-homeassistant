@@ -1,6 +1,14 @@
 """Heating hub room state: target, calling for heat, window delay (new in 0.6.0, no TypeScript original).
 
 Pure functions over one room; time is injected as epoch milliseconds.
+
+Effective mode precedence (0.7.0, highest first): window open -> ``window`` (off); room mode
+``off`` -> ``off``; house holiday -> ``holiday`` (``holiday_temp``); boost -> ``boost``
+(comfort + delta); override -> ``override`` (its target / mode); presence away (room follows
+presence) -> ``away`` (``min(away_temp, the scheduled / manual target)``, so away never raises a
+room's target); mode ``auto`` -> the scheduled ``comfort`` / ``eco``;
+mode ``comfort`` / ``eco`` -> that temperature. (0.6.0 ranked ``off`` above ``window``; the
+target was None either way.)
 """
 
 from __future__ import annotations
@@ -11,31 +19,74 @@ from typing import Final
 
 from ..util.jscompat import js_round_to
 from .model import Room
+from .override import Override
 
 # calling-for-heat hysteresis around the target (°C)
 CALL_START_BELOW: Final = 0.2
 CALL_STOP_ABOVE: Final = 0.1
 
 
-def effective_mode(mode: str, *, window_open: bool, boost_active: bool) -> str:
-    """``off`` / ``window`` / ``boost`` / ``comfort`` / ``eco`` (in that precedence)."""
-    if mode == "off":
-        return "off"
+def effective_mode(
+    mode: str,
+    *,
+    window_open: bool,
+    boost_active: bool,
+    holiday: bool = False,
+    override: bool = False,
+    away: bool = False,
+    scheduled: str | None = None,
+) -> str:
+    """Effective mode of a room (see the module docstring for the precedence)."""
     if window_open:
         return "window"
+    if mode == "off":
+        return "off"
+    if holiday:
+        return "holiday"
     if boost_active:
         return "boost"
+    if override:
+        return "override"
+    if away:
+        return "away"
+    if mode == "auto":
+        return scheduled or "eco"
     return mode
 
 
-def room_target(room: Room, mode: str, boost_delta_c: float) -> float | None:
-    """Target temperature for an effective mode (None = no heating)."""
+def room_target(
+    room: Room,
+    mode: str,
+    boost_delta_c: float,
+    *,
+    override: Override | None = None,
+    away_temp: float | None = None,
+    holiday_temp: float | None = None,
+    scheduled: str | None = None,
+) -> float | None:
+    """Target temperature for an effective mode (None = no heating).
+
+    ``away`` never raises the target: it is ``away_temp`` capped at the comfort / eco target the
+    room would otherwise have (its schedule for ``auto`` rooms, else its manual mode).
+    """
     if mode == "comfort":
         return room.comfort_temp
     if mode == "eco":
         return room.eco_temp
     if mode == "boost":
         return js_round_to(room.comfort_temp + boost_delta_c, 2)
+    if mode == "holiday":
+        return holiday_temp
+    if mode == "away":
+        base_mode = (scheduled or "eco") if room.mode == "auto" else room.mode
+        base = room.comfort_temp if base_mode == "comfort" else room.eco_temp
+        return base if away_temp is None else min(away_temp, base)
+    if mode == "override" and override is not None:
+        if override.mode == "off":
+            return None
+        if override.target is not None:
+            return override.target
+        return room.eco_temp if override.mode == "eco" else room.comfort_temp
     return None
 
 
@@ -123,10 +174,35 @@ def evaluate_room(
     was_calling: bool,
     valve_pct: float | None,
     boost_delta_c: float,
+    scheduled: str | None = None,
+    override: Override | None = None,
+    house_away: bool = False,
+    away_temp: float | None = None,
+    holiday_temp: float | None = None,
 ) -> RoomState:
-    """Evaluate the effective mode, target and calling state of a room."""
-    mode = effective_mode(room.mode, window_open=window_open, boost_active=boost_active)
-    target = room_target(room, mode, boost_delta_c)
+    """Evaluate the effective mode, target and calling state of a room.
+
+    ``scheduled`` is the schedule's mode (``auto`` rooms), ``holiday_temp`` is set while the
+    house is on holiday, ``house_away`` while presence says nobody is home.
+    """
+    mode = effective_mode(
+        room.mode,
+        window_open=window_open,
+        boost_active=boost_active,
+        holiday=holiday_temp is not None,
+        override=override is not None,
+        away=house_away and room.use_presence and away_temp is not None,
+        scheduled=scheduled,
+    )
+    target = room_target(
+        room,
+        mode,
+        boost_delta_c,
+        override=override,
+        away_temp=away_temp,
+        holiday_temp=holiday_temp,
+        scheduled=scheduled,
+    )
     return RoomState(
         room_id=room.id,
         temperature=temperature,

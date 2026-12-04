@@ -139,3 +139,59 @@ force_insight_analysis:
       selector:
         config_entry:
           integration: adlar_heatpump
+
+hub_set_override:
+  target:
+    entity:
+      integration: adlar_heatpump
+      domain: climate
+  fields:
+    temperature:
+      selector:
+        number:
+          min: 5
+          max: 30
+          step: 0.5
+          unit_of_measurement: "°C"
+    mode:
+      selector:
+        select:
+          translation_key: hub_override_mode
+          options:
+            - comfort
+            - eco
+            - "off"
+    duration:
+      selector:
+        select:
+          translation_key: hub_override_duration
+          options:
+            - next_change
+            - 2h
+            - 4h
+            - permanent
+
+hub_clear_override:
+  target:
+    entity:
+      integration: adlar_heatpump
+      domain: climate
+
+hub_set_holiday:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: adlar_heatpump
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: adlar_heatpump
+    enabled:
+      required: true
+      selector:
+        boolean:
+    until:
+      example: "2026-12-24T18:00:00"
+      selector:
+        datetime:

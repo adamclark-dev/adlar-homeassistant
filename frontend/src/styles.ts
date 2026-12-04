@@ -163,8 +163,14 @@ export const sharedStyles = css`
     outline-offset: 1px;
     border-color: var(--_focus);
   }
-  input:user-invalid {
+  input:user-invalid,
+  input[aria-invalid="true"] {
     border-color: var(--_error);
+  }
+  .error-text {
+    color: var(--_error);
+    font-size: 0.875rem;
+    margin: 0;
   }
   input[type="checkbox"],
   input[type="radio"] {
@@ -261,6 +267,90 @@ export const sharedStyles = css`
   .banner ul {
     margin: 0;
     padding-inline-start: 1.1rem;
+  }
+
+  /* Native modal dialog */
+  dialog {
+    color: var(--_fg);
+    background: var(--_card);
+    border: none;
+    border-radius: var(--_radius);
+    padding: 24px;
+    max-inline-size: min(28rem, calc(100vw - 32px));
+  }
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.45);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+  dialog h1 {
+    font-size: 1.25rem;
+  }
+  dialog .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-block-start: 16px;
+  }
+
+  /* Decorative 24 h timeline with comfort periods */
+  .day-bar {
+    position: relative;
+    block-size: 14px;
+    border-radius: 4px;
+    background-color: color-mix(in srgb, var(--_ok) 14%, transparent);
+    background-image: repeating-linear-gradient(
+      to right,
+      var(--_divider) 0 1px,
+      transparent 1px 25%
+    );
+    overflow: hidden;
+  }
+  .day-bar .period {
+    position: absolute;
+    inset-block: 0;
+    background: var(--_heat);
+  }
+  .hour-scale {
+    position: relative;
+    block-size: 1.2em;
+    font-size: 0.75rem;
+    color: var(--_fg2);
+    font-variant-numeric: tabular-nums;
+  }
+  .hour-scale span {
+    position: absolute;
+    translate: -50% 0;
+  }
+  .hour-scale span:first-child {
+    translate: 0 0;
+  }
+  .hour-scale span:last-child {
+    translate: -100% 0;
+  }
+  .legend {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 0.875rem;
+    color: var(--_fg2);
+  }
+  .legend span::before {
+    content: "";
+    display: inline-block;
+    inline-size: 0.8em;
+    block-size: 0.8em;
+    margin-inline-end: 0.3em;
+    border-radius: 2px;
+    background: var(--_heat);
+    vertical-align: -0.05em;
+  }
+  .legend span.eco::before {
+    background: color-mix(in srgb, var(--_ok) 30%, transparent);
   }
 
   @media (prefers-reduced-motion: reduce) {

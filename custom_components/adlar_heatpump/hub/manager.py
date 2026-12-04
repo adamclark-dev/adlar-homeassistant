@@ -28,7 +28,15 @@ Control precedence (one writer per output, never two competing ones):
    after ``min_off``), through the same mode composition as the climate entity, so a hot water
    part of the mode is kept. A unit that is cooling, or that the user switched off, is not
    switched on. Disabling the hub (or ``flow_control = off``) switches heating back on if the
-   hub had switched it off (after ``min_off``, like every hub switch).
+   hub had switched it off (after ``min_off``, like every hub switch). Removing the
+   integration switches heating back on if the hub had switched it off
+   (:func:`.async_restore_heating_on_removal`).
+
+Room targets (0.7.0): schedules, presence, holiday and overrides are resolved by
+:func:`..core.hub.room.evaluate_room` (precedence in that module). Schedules use the Home
+Assistant time zone. Status pushes carry ``config_version`` (bumped on every configuration
+change) so the panel can re-fetch the configuration. Stopping the hub closes the status
+subscriptions (an event ``{"closed": true, "reason": "hub_stopped"}``, then an error result).
 """
 
 from __future__ import annotations
@@ -36,7 +44,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 import logging
 import re
 from typing import TYPE_CHECKING, Any
@@ -81,8 +89,11 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 from ..const import DOMAIN
 from ..core.hub.demand import DemandResult, house_demand, weighted_indoor
 from ..core.hub.flow import FlowState, flow_step, heat_request, heat_wait_reason
-from ..core.hub.model import HubConfig, HubSettings, Room
+from ..core.hub.model import Holiday, HubConfig, HubSettings, Room, migrate_stored
+from ..core.hub.override import Override, make_override, override_until
+from ..core.hub.presence import PresenceState, anyone_home
 from ..core.hub.room import RoomState, WindowState, evaluate_room, room_temperature
+from ..core.hub.schedule import next_change, scheduled_mode
 from ..core.hub.trv import (
     TrvCommand,
     TrvInfo,
@@ -106,6 +117,7 @@ from .const import (
     HUB_STORE_VERSION,
     ROOM_ENTITY_KINDS,
     SENSOR_STALE_MS,
+    SOMEONE_HOME_KEY,
     TICK_INTERVAL,
     TRV_WRITE_TIMEOUT,
     hub_store_key,
@@ -134,6 +146,10 @@ def iso_from_ms(value: float | None) -> str | None:
     return datetime.fromtimestamp(value / 1000, tz=UTC).isoformat()
 
 
+def _datetime_ms(value: datetime) -> float:
+    return value.timestamp() * 1000
+
+
 def _float(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
@@ -143,15 +159,40 @@ def _float(value: Any) -> float | None:
         return None
 
 
+class HubStore(Store[dict[str, Any]]):
+    """Hub Store with the v1 -> v2 migration (0.7.0)."""
+
+    async def _async_migrate_func(
+        self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
+    ) -> dict[str, Any]:
+        return migrate_stored(old_major_version, old_data)
+
+
 @dataclass(slots=True)
 class RoomRuntime:
-    """Runtime state of one room (boost and last on-mode are persisted)."""
+    """Runtime state of one room (boost, override and last modes are persisted).
+
+    ``last_on_mode`` is the last mode other than off (auto / comfort / eco, used by turn on),
+    ``last_manual_mode`` the last comfort / eco (used by HVAC mode *heat*).
+    ``scheduled`` / ``next_change`` are the schedule's mode and next change (auto rooms).
+    """
 
     window: WindowState = field(default_factory=WindowState)
     calling: bool = False
     boost_until_ms: float = 0
     last_on_mode: str = "comfort"
+    last_manual_mode: str = "comfort"
+    override: Override | None = None
     state: RoomState | None = None
+    scheduled: str | None = None
+    next_change: tuple[float, str] | None = None
+
+    def remember_mode(self, mode: str) -> None:
+        """Track the last on / manual modes."""
+        if mode != "off":
+            self.last_on_mode = mode
+        if mode in ("comfort", "eco"):
+            self.last_manual_mode = mode
 
 
 def find_valve_entity(hass: HomeAssistant, trv_entity_id: str) -> str | None:
@@ -230,11 +271,13 @@ class HubManager:
         self._trv_writes: dict[str, float] = {}
         self._trv_commands: dict[str, TrvCommand] = {}
         self._wait_reason: str | None = None
-        self._store: Store[dict[str, Any]] = Store(
-            hass, HUB_STORE_VERSION, hub_store_key(entry.entry_id)
-        )
+        self._store = HubStore(hass, HUB_STORE_VERSION, hub_store_key(entry.entry_id))
+        self.presence = PresenceState()
+        self.config_version = 0
         self._listeners: list[CALLBACK_TYPE] = []
         self._status_listeners: list[CALLBACK_TYPE] = []
+        self._closers: list[CALLBACK_TYPE] = []
+        self._presence_entity_added = False
         self._unsubs: list[CALLBACK_TYPE] = []
         self._track_unsub: CALLBACK_TYPE | None = None
         self._flow_unsub: CALLBACK_TYPE | None = None
@@ -289,6 +332,16 @@ class HubManager:
         rt = self.rooms_rt.get(room_id)
         return rt is not None and rt.boost_until_ms > _now_ms()
 
+    @property
+    def time_zone(self) -> tzinfo:
+        """House time zone (schedules are local wall-clock times)."""
+        return dt_util.get_default_time_zone()
+
+    @property
+    def house_home(self) -> bool:
+        """Presence: someone is home (always True without presence entities)."""
+        return self.presence.home or not self.settings.presence_configured
+
     # ------------------------------------------------------------------ listeners
 
     @callback
@@ -302,6 +355,17 @@ class HubManager:
         """Status subscription callback (also called on heat pump updates)."""
         self._status_listeners.append(update_callback)
         return lambda: self._status_listeners.remove(update_callback)
+
+    @callback
+    def async_add_closer(self, close_callback: CALLBACK_TYPE) -> CALLBACK_TYPE:
+        """Register a callback run once when the hub stops; returns the remover."""
+        self._closers.append(close_callback)
+
+        def remove() -> None:
+            if close_callback in self._closers:
+                self._closers.remove(close_callback)
+
+        return remove
 
     @callback
     def _notify(self) -> None:
@@ -321,7 +385,12 @@ class HubManager:
             "config": self.config.to_dict(),
             "flow": self.flow.to_dict(),
             "rooms": {
-                room_id: {"boost_until_ms": rt.boost_until_ms, "last_on_mode": rt.last_on_mode}
+                room_id: {
+                    "boost_until_ms": rt.boost_until_ms,
+                    "last_on_mode": rt.last_on_mode,
+                    "last_manual_mode": rt.last_manual_mode,
+                    "override": rt.override.to_dict() if rt.override is not None else None,
+                }
                 for room_id, rt in self.rooms_rt.items()
                 if self.config.room(room_id) is not None
             },
@@ -343,8 +412,13 @@ class HubManager:
                 continue
             rt = self.runtime(room.id)
             rt.boost_until_ms = _float(raw.get("boost_until_ms")) or 0
-            if raw.get("last_on_mode") in ("comfort", "eco"):
+            if raw.get("last_on_mode") in ("auto", "comfort", "eco"):
                 rt.last_on_mode = raw["last_on_mode"]
+            if raw.get("last_manual_mode") in ("comfort", "eco"):
+                rt.last_manual_mode = raw["last_manual_mode"]
+            elif rt.last_on_mode in ("comfort", "eco"):
+                rt.last_manual_mode = rt.last_on_mode
+            rt.override = Override.from_dict(raw.get("override"))
 
     async def async_remove_store(self) -> None:
         """Delete the persisted hub (entry removed)."""
@@ -356,6 +430,8 @@ class HubManager:
         """Load the configuration, watch the room entities and start the timers."""
         self._restore(await self._store.async_load() or {})
         self._remove_orphan_devices()
+        if not self.settings.presence_configured:
+            self._sync_presence_entity()
         self._resubscribe()
         self._start_flow_timer()
         self._unsubs.append(async_track_time_interval(self.hass, self._async_tick, TICK_INTERVAL))
@@ -377,6 +453,11 @@ class HubManager:
         if not self._started:
             return
         self._started = False
+        while self._closers:
+            try:
+                self._closers.pop()()
+            except Exception:
+                _LOGGER.debug("Closing a heating hub subscription failed", exc_info=True)
         for unsub in (
             self._track_unsub,
             self._flow_unsub,
@@ -410,6 +491,7 @@ class HubManager:
             for trv in room.trvs:
                 if trv not in room.valve_entities and (valve := find_valve_entity(self.hass, trv)):
                     watched.add(valve)
+        watched.update(self.settings.presence_entities)
         if watched:
             self._track_unsub = async_track_state_change_event(
                 self.hass, sorted(watched), self._on_state_change
@@ -488,16 +570,61 @@ class HubManager:
                 self._schedule_save()
                 self._notify()
 
+    def _evaluate_house(self, now_dt: datetime, now: float, due: list[float]) -> float | None:
+        """Holiday expiry and presence; return the holiday target (None = not on holiday)."""
+        holiday = self.config.holiday
+        if holiday.enabled and not holiday.active(now_dt):
+            _LOGGER.info("%s: heating hub holiday mode ended", self.entry.title)
+            self.config.holiday = Holiday()
+            self._config_bumped()
+        elif holiday.enabled and holiday.until is not None:
+            due.append(_datetime_ms(holiday.until))
+        settings = self.settings
+        if settings.presence_configured:
+            home = anyone_home(
+                (entity_id, state.state if (state := self.hass.states.get(entity_id)) else None)
+                for entity_id in settings.presence_entities
+            )
+            if (
+                presence_due := self.presence.evaluate(home, now, settings.away_delay_min)
+            ) is not None:
+                due.append(presence_due)
+        else:
+            self.presence = PresenceState()
+        return settings.holiday_temp if self.config.holiday.active(now_dt) else None
+
+    def _evaluate_schedule(self, room: Room, rt: RoomRuntime, now_dt: datetime) -> None:
+        """Scheduled mode and next change of an auto room (None otherwise)."""
+        if room.mode != "auto":
+            rt.scheduled = None
+            rt.next_change = None
+            return
+        tz = self.time_zone
+        rt.scheduled = scheduled_mode(room.schedule, now_dt, tz)
+        change = next_change(room.schedule, now_dt, tz)
+        rt.next_change = (_datetime_ms(change[0]), change[1]) if change is not None else None
+
     async def _async_evaluate(self) -> None:
-        now = _now_ms()
+        now_dt = dt_util.utcnow()
+        now = _datetime_ms(now_dt)
         settings = self.settings
         warnings: list[dict[str, str]] = []
         states: list[RoomState] = []
         statuses: list[dict[str, Any]] = []
         writes: list[tuple[str, TrvCommand]] = []
         due: list[float] = []
+        holiday_temp = self._evaluate_house(now_dt, now, due)
+        house_away = not self.house_home
         for room in self.config.rooms:
             rt = self.runtime(room.id)
+            self._evaluate_schedule(room, rt, now_dt)
+            if rt.next_change is not None:
+                due.append(rt.next_change[0])
+            if rt.override is not None and rt.override.expired(now):
+                rt.override = None
+                self._schedule_save()
+            elif rt.override is not None and rt.override.until_ms is not None:
+                due.append(rt.override.until_ms)
             trvs = [self._trv_info(entity_id) for entity_id in room.trvs]
             valves = {trv.entity_id: self._valve_pct(room, trv.entity_id) for trv in trvs}
             sensor = self._sensor_temperature(room, now, warnings)
@@ -533,6 +660,11 @@ class HubManager:
                 was_calling=rt.calling,
                 valve_pct=max(known) if known else None,
                 boost_delta_c=settings.boost_delta_c,
+                scheduled=rt.scheduled,
+                override=rt.override,
+                house_away=house_away,
+                away_temp=settings.away_temp,
+                holiday_temp=holiday_temp,
             )
             rt.calling = state.calling
             rt.state = state
@@ -830,6 +962,23 @@ class HubManager:
             "valve_pct": state.valve_pct,
             "deficit": state.deficit,
             "trvs": trvs,
+            "scheduled_mode": rt.scheduled,
+            "next_change": {"at": iso_from_ms(rt.next_change[0]), "mode": rt.next_change[1]}
+            if rt.next_change is not None
+            else None,
+            "override": self.override_status(rt),
+            "use_presence": room.use_presence,
+        }
+
+    @staticmethod
+    def override_status(rt: RoomRuntime) -> dict[str, Any] | None:
+        """``{target, mode, until}`` of a room's override (None without one)."""
+        if rt.override is None:
+            return None
+        return {
+            "target": rt.override.target,
+            "mode": rt.override.mode,
+            "until": iso_from_ms(rt.override.until_ms),
         }
 
     def _heat_pump_status(self) -> dict[str, Any]:
@@ -888,6 +1037,15 @@ class HubManager:
             },
             "rooms": [*self._room_status],
             "warnings": [*self.warnings],
+            "presence": {
+                "configured": self.settings.presence_configured,
+                "home": self.house_home,
+                "away_since": iso_from_ms(self.presence.away_since_ms)
+                if self.settings.presence_configured
+                else None,
+            },
+            "holiday": self.config.holiday.to_dict(),
+            "config_version": self.config_version,
         }
 
     def diagnostics(self) -> dict[str, Any]:
@@ -901,8 +1059,14 @@ class HubManager:
 
     # ------------------------------------------------------------------ configuration
 
-    async def _async_config_changed(self, *, timers: bool = False) -> None:
+    @callback
+    def _config_bumped(self) -> None:
+        """Save a configuration change and bump ``config_version``."""
+        self.config_version += 1
         self._schedule_save()
+
+    async def _async_config_changed(self, *, timers: bool = False) -> None:
+        self._config_bumped()
         self._resubscribe()
         if timers:
             self._start_flow_timer()
@@ -917,6 +1081,9 @@ class HubManager:
         """Apply (partial) settings; raises HubValidationError."""
         previous = self.settings
         self.config.settings = previous.merged(data)
+        if previous.presence_entities != self.settings.presence_entities:
+            self.presence = PresenceState()
+        self._sync_presence_entity()
         await self._async_config_changed(
             timers=previous.control_interval_min != self.settings.control_interval_min
         )
@@ -924,8 +1091,7 @@ class HubManager:
     async def async_save_room(self, data: Mapping[str, Any]) -> Room:
         """Create or update a room; raises KeyError / HubValidationError."""
         room, created = self.config.save_room(data, uuid4().hex)
-        if room.mode != "off":
-            self.runtime(room.id).last_on_mode = room.mode
+        self.runtime(room.id).remember_mode(room.mode)
         if created:
             self._add_room_entities(room)
         else:
@@ -952,29 +1118,92 @@ class HubManager:
         await self.async_evaluate()
 
     async def async_set_mode(self, room_id: str, mode: str) -> Room:
-        """Set a room's manual mode (comfort / eco / off; cancels a boost); raises KeyError."""
+        """Set a room's mode (auto / comfort / eco / off); cancels a boost and an override.
+
+        Raises KeyError.
+        """
         if self.config.room(room_id) is None:
             raise KeyError(room_id)
         room, _created = self.config.save_room({"id": room_id, "mode": mode}, room_id)
         rt = self.runtime(room_id)
         rt.boost_until_ms = 0
-        if mode != "off":
-            rt.last_on_mode = mode
+        rt.override = None
+        rt.remember_mode(mode)
         await self._async_config_changed()
         return room
 
-    async def async_set_room_target(self, room_id: str, temperature: float) -> None:
-        """Set the target of the current preset (eco -> eco temperature, else comfort)."""
+    async def async_set_override(
+        self,
+        room_id: str,
+        *,
+        target: float | None = None,
+        mode: str | None = None,
+        duration: str | None = None,
+    ) -> Room:
+        """Override a room's target / mode (duration None = the settings default).
+
+        Raises KeyError / HubValidationError.
+        """
         room = self.config.room(room_id)
         if room is None:
             raise KeyError(room_id)
-        key = (
-            "eco_temp" if room.mode == "eco" and not self.boost_active(room_id) else "comfort_temp"
+        now_dt = dt_util.utcnow()
+        now = _datetime_ms(now_dt)
+        rt = self.runtime(room_id)
+        self._evaluate_schedule(room, rt, now_dt)
+        until = override_until(
+            duration or self.settings.override_default,
+            now,
+            rt.next_change[0] if rt.next_change is not None else None,
         )
-        self.config.save_room({"id": room_id, key: float(temperature)}, room_id)
+        rt.override = make_override(target, mode, until)
+        rt.boost_until_ms = 0
+        self._schedule_save()
+        await self.async_evaluate()
+        return room
+
+    async def async_clear_override(self, room_id: str) -> Room:
+        """Clear a room's override; raises KeyError."""
+        room = self.config.room(room_id)
+        if room is None:
+            raise KeyError(room_id)
+        self.runtime(room_id).override = None
+        self._schedule_save()
+        await self.async_evaluate()
+        return room
+
+    async def async_set_holiday(self, enabled: bool, until: Any = None) -> None:
+        """Holiday mode on (until an ISO date-time, None = indefinite) or off.
+
+        Raises HubValidationError (bad / past ``until``).
+        """
+        self.config.holiday = Holiday.parse(enabled, until, now=dt_util.utcnow(), tz=self.time_zone)
         await self._async_config_changed()
 
     # ------------------------------------------------------------------ room entities / devices
+
+    @callback
+    def presence_entity_created(self) -> None:
+        """Record that the *Someone home* entity exists (platform setup or later)."""
+        self._presence_entity_added = True
+
+    @callback
+    def _sync_presence_entity(self) -> None:
+        """Add the *Someone home* sensor when presence is configured, remove it when not."""
+        from .entities import SomeoneHomeSensor  # noqa: PLC0415 - entities import this module
+
+        if self.settings.presence_configured:
+            adder = self.entry.runtime_data.entity_adders.get(Platform.BINARY_SENSOR)
+            if not self._presence_entity_added and adder is not None:
+                adder([SomeoneHomeSensor(self)])
+            return
+        self._presence_entity_added = False
+        registry = er.async_get(self.hass)
+        entity_id = registry.async_get_entity_id(
+            Platform.BINARY_SENSOR, DOMAIN, f"{self.device_id}_{SOMEONE_HOME_KEY}"
+        )
+        if entity_id is not None:
+            registry.async_remove(entity_id)
 
     @callback
     def _add_room_entities(self, room: Room) -> None:

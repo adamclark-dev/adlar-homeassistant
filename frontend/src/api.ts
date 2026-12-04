@@ -1,56 +1,154 @@
 // Typed wrappers around the adlar_heatpump/hub/* websocket commands.
 // Every command carries entry_id; writes are admin-only on the backend.
 
-import type {
-  AreaSuggestion,
-  HomeAssistant,
-  HubConfig,
-  HubEntry,
-  HubSettings,
-  HubStatus,
-  Room,
-  RoomMode,
-  UnsubscribeFunc,
-  WsError,
+import {
+  DAYS,
+  type AreaSuggestion,
+  type HomeAssistant,
+  type HubConfig,
+  type HubEntry,
+  type HubSettings,
+  type ManualMode,
+  type OverrideDuration,
+  type Room,
+  type RoomMode,
+  type StatusMessage,
+  type UnsubscribeFunc,
+  type WeekSchedule,
+  type WsError,
 } from "./types";
 
 const P = "adlar_heatpump/hub";
+
+const emptyWeek = (): WeekSchedule =>
+  Object.fromEntries(DAYS.map((d) => [d, []])) as unknown as WeekSchedule;
+
+/** Fill fields added in 0.7.0 with their documented defaults (defensive; the backend sends them). */
+export const normalizeRoom = (room: Room): Room => ({
+  ...room,
+  schedule: { ...emptyWeek(), ...(room.schedule ?? {}) },
+  use_presence: room.use_presence ?? true,
+});
+
+const SETTINGS_DEFAULTS: Pick<
+  HubSettings,
+  "away_temp" | "away_delay_min" | "presence_entities" | "holiday_temp" | "override_default"
+> = {
+  away_temp: 16,
+  away_delay_min: 15,
+  presence_entities: [],
+  holiday_temp: 12,
+  override_default: "next_change",
+};
+
+const normalizeConfig = (config: HubConfig): HubConfig => ({
+  ...config,
+  rooms: config.rooms.map(normalizeRoom),
+  settings: { ...SETTINGS_DEFAULTS, ...config.settings },
+  holiday: config.holiday ?? { enabled: false, until: null },
+});
 
 export const fetchEntries = async (hass: HomeAssistant): Promise<HubEntry[]> =>
   (await hass.callWS<{ entries: HubEntry[] }>({ type: `${P}/entries` })).entries;
 
 export const fetchConfig = async (hass: HomeAssistant, entryId: string): Promise<HubConfig> =>
-  (await hass.callWS<{ config: HubConfig }>({ type: `${P}/config/get`, entry_id: entryId }))
-    .config;
+  normalizeConfig(
+    (await hass.callWS<{ config: HubConfig }>({ type: `${P}/config/get`, entry_id: entryId }))
+      .config,
+  );
 
 export const saveSettings = async (
   hass: HomeAssistant,
   entryId: string,
   settings: HubSettings,
 ): Promise<HubConfig> =>
-  (
-    await hass.callWS<{ config: HubConfig }>({
-      type: `${P}/settings/save`,
-      entry_id: entryId,
-      settings,
-    })
-  ).config;
+  normalizeConfig(
+    (
+      await hass.callWS<{ config: HubConfig }>({
+        type: `${P}/settings/save`,
+        entry_id: entryId,
+        settings,
+      })
+    ).config,
+  );
 
 export const setEnabled = async (
   hass: HomeAssistant,
   entryId: string,
   enabled: boolean,
 ): Promise<HubConfig> =>
-  (
-    await hass.callWS<{ config: HubConfig }>({
-      type: `${P}/enabled/set`,
-      entry_id: entryId,
-      enabled,
-    })
-  ).config;
+  normalizeConfig(
+    (
+      await hass.callWS<{ config: HubConfig }>({
+        type: `${P}/enabled/set`,
+        entry_id: entryId,
+        enabled,
+      })
+    ).config,
+  );
+
+/** Holiday mode; until is an ISO date-time or null (indefinite). */
+export const setHoliday = async (
+  hass: HomeAssistant,
+  entryId: string,
+  enabled: boolean,
+  until: string | null,
+): Promise<HubConfig> =>
+  normalizeConfig(
+    (
+      await hass.callWS<{ config: HubConfig }>({
+        type: `${P}/holiday/set`,
+        entry_id: entryId,
+        enabled,
+        until,
+      })
+    ).config,
+  );
 
 export const saveRoom = async (hass: HomeAssistant, entryId: string, room: Room): Promise<Room> =>
-  (await hass.callWS<{ room: Room }>({ type: `${P}/room/save`, entry_id: entryId, room })).room;
+  normalizeRoom(
+    (await hass.callWS<{ room: Room }>({ type: `${P}/room/save`, entry_id: entryId, room })).room,
+  );
+
+export interface OverrideRequest {
+  target?: number;
+  mode?: ManualMode;
+  duration?: OverrideDuration;
+}
+
+/** Temporary override of a room's target or mode; the backend computes its end. */
+export const setOverride = async (
+  hass: HomeAssistant,
+  entryId: string,
+  roomId: string,
+  req: OverrideRequest,
+): Promise<Room> =>
+  normalizeRoom(
+    (
+      await hass.callWS<{ room: Room }>({
+        type: `${P}/room/override`,
+        entry_id: entryId,
+        room_id: roomId,
+        ...req,
+      })
+    ).room,
+  );
+
+export const clearOverride = async (
+  hass: HomeAssistant,
+  entryId: string,
+  roomId: string,
+): Promise<Room> =>
+  normalizeRoom(
+    (
+      await hass.callWS<{ room: Room }>({
+        type: `${P}/room/override`,
+        entry_id: entryId,
+        room_id: roomId,
+        clear: true,
+      })
+    ).room,
+  );
 
 export const deleteRoom = async (
   hass: HomeAssistant,
@@ -91,15 +189,20 @@ export const suggestArea = async (
 ): Promise<AreaSuggestion> =>
   hass.callWS<AreaSuggestion>({ type: `${P}/area/suggest`, entry_id: entryId, area_id: areaId });
 
+/**
+ * Status subscription. The backend ends it with an event `{closed: true}` when the hub stops or
+ * reloads (an error result after the subscription started is dropped by the HA websocket
+ * client, so the event is what the panel relies on to resubscribe).
+ */
 export const subscribeStatus = (
   hass: HomeAssistant,
   entryId: string,
-  callback: (status: HubStatus) => void,
+  callback: (msg: StatusMessage) => void,
 ): Promise<UnsubscribeFunc> =>
-  hass.connection.subscribeMessage<{ status: HubStatus }>(
-    (msg) => callback(msg.status),
-    { type: `${P}/subscribe`, entry_id: entryId },
-  );
+  hass.connection.subscribeMessage<StatusMessage>(callback, {
+    type: `${P}/subscribe`,
+    entry_id: entryId,
+  });
 
 export const errorMessage = (err: unknown): string => {
   if (err && typeof err === "object") {

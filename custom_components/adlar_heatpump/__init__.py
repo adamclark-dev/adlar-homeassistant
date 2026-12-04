@@ -31,7 +31,7 @@ from .const import (
 )
 from .coordinator import AdlarCoordinator
 from .discovery import DeviceRediscovery, async_find_device_ip, async_store_host
-from .hub import async_remove_hub_store, async_setup_hub
+from .hub import async_remove_hub_store, async_restore_heating_on_removal, async_setup_hub
 from .problems import ProblemMonitor
 from .profiles import Profile, get_profile
 from .sensor import HOT_WATER
@@ -82,10 +82,12 @@ type AdlarConfigEntry = ConfigEntry[AdlarRuntimeData]
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the integration (integration-wide actions are registered here)."""
+    from .hub.services import async_register_hub_services  # noqa: PLC0415
     from .hub.websocket import async_register_websocket_commands  # noqa: PLC0415
     from .smart.services import async_register_services  # noqa: PLC0415 - keeps import light
 
     async_register_services(hass)
+    async_register_hub_services(hass)
     async_register_websocket_commands(hass)
     return True
 
@@ -219,7 +221,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: AdlarConfigEntry) -> bo
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: AdlarConfigEntry) -> None:
-    """Remove persisted state of a deleted entry."""
+    """Remove persisted state of a deleted entry.
+
+    Heating the heating hub switched off is switched back on first (best effort).
+    """
+    await async_restore_heating_on_removal(hass, entry)
     store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.energy")
     await store.async_remove()
     await async_remove_smart_store(hass, entry.entry_id)

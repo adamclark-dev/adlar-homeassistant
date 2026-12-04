@@ -541,6 +541,21 @@
         "online": "en ligne",
         "offline": "hors ligne"
       }
+    },
+    "hub_override_mode": {
+      "options": {
+        "comfort": "Confort",
+        "eco": "Éco",
+        "off": "Arrêt"
+      }
+    },
+    "hub_override_duration": {
+      "options": {
+        "next_change": "Jusqu'au prochain changement de programme",
+        "2h": "2 heures",
+        "4h": "4 heures",
+        "permanent": "Permanent (jusqu'à annulation)"
+      }
     }
   },
   "entity": {
@@ -574,6 +589,14 @@
       },
       "hub_window_open": {
         "name": "Fenêtre ouverte"
+      },
+      "hub_someone_home": {
+        "name": "Quelqu'un à la maison",
+        "state_attributes": {
+          "away_since": {
+            "name": "Absent depuis"
+          }
+        }
       }
     },
     "climate": {
@@ -598,10 +621,33 @@
             }
           },
           "effective_mode": {
-            "name": "Mode effectif"
+            "name": "Mode effectif",
+            "state": {
+              "comfort": "Confort",
+              "eco": "Éco",
+              "off": "Arrêt",
+              "boost": "Boost",
+              "window": "Fenêtre ouverte",
+              "away": "Absent",
+              "holiday": "Vacances",
+              "override": "Forçage"
+            }
           },
           "boost_until": {
             "name": "Boost jusqu'à"
+          },
+          "next_change": {
+            "name": "Prochain changement"
+          },
+          "next_change_mode": {
+            "name": "Prochain mode",
+            "state": {
+              "comfort": "Confort",
+              "eco": "Éco"
+            }
+          },
+          "override_until": {
+            "name": "Forçage jusqu'à"
           }
         }
       }
@@ -1186,6 +1232,14 @@
       },
       "heating_hub": {
         "name": "Hub de chauffage"
+      },
+      "hub_holiday": {
+        "name": "Mode vacances",
+        "state_attributes": {
+          "until": {
+            "name": "Jusqu'à"
+          }
+        }
       }
     },
     "water_heater": {
@@ -1274,6 +1328,15 @@
     },
     "adaptive_start_failed": {
       "message": "Le contrôle adaptatif ne peut pas démarrer : {error}"
+    },
+    "hub_unavailable": {
+      "message": "Le hub de chauffage n'est pas disponible pour {name}."
+    },
+    "no_hub_room": {
+      "message": "Sélectionnez un ou plusieurs thermostats de pièce du hub de chauffage."
+    },
+    "invalid_hub_input": {
+      "message": "Entrée invalide pour le hub de chauffage : {error}"
     }
   },
   "issues": {
@@ -1451,6 +1514,50 @@
         "config_entry_id": {
           "name": "Entrée de configuration",
           "description": "Alternative à l'appareil : l'entrée de configuration de la pompe à chaleur."
+        }
+      }
+    },
+    "hub_set_override": {
+      "name": "Forcer une pièce",
+      "description": "Force temporairement la température cible ou le mode des pièces du hub de chauffage.",
+      "fields": {
+        "temperature": {
+          "name": "Température",
+          "description": "Température cible pendant le forçage."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "Confort, éco ou arrêt pendant le forçage (une température prime sur confort / éco)."
+        },
+        "duration": {
+          "name": "Durée",
+          "description": "Durée du forçage (par défaut : le réglage du hub)."
+        }
+      }
+    },
+    "hub_clear_override": {
+      "name": "Annuler le forçage",
+      "description": "Met fin au forçage des pièces ; elles suivent de nouveau leur mode et leur programme."
+    },
+    "hub_set_holiday": {
+      "name": "Régler le mode vacances",
+      "description": "Active (toutes les pièces à la température vacances) ou désactive le mode vacances du hub de chauffage.",
+      "fields": {
+        "device_id": {
+          "name": "Pompe à chaleur",
+          "description": "L'appareil pompe à chaleur (facultatif avec une seule pompe à chaleur)."
+        },
+        "config_entry_id": {
+          "name": "Entrée de configuration",
+          "description": "Alternative à l'appareil : l'entrée de configuration de la pompe à chaleur."
+        },
+        "enabled": {
+          "name": "Activé",
+          "description": "Mode vacances activé ou désactivé."
+        },
+        "until": {
+          "name": "Jusqu'à",
+          "description": "Fin des vacances (heure locale) ; vide = jusqu'à désactivation."
         }
       }
     }
