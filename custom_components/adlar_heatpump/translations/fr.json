@@ -568,6 +568,12 @@
       },
       "cheap_hours": {
         "name": "Heures creuses"
+      },
+      "hub_calling_for_heat": {
+        "name": "Demande de chaleur"
+      },
+      "hub_window_open": {
+        "name": "Fenêtre ouverte"
       }
     },
     "climate": {
@@ -579,6 +585,23 @@
               "normal": "Normal",
               "boost": "Boost"
             }
+          }
+        }
+      },
+      "hub_room": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "comfort": "Confort",
+              "eco": "Éco",
+              "boost": "Boost"
+            }
+          },
+          "effective_mode": {
+            "name": "Mode effectif"
+          },
+          "boost_until": {
+            "name": "Boost jusqu'à"
           }
         }
       }
@@ -1101,6 +1124,42 @@
       },
       "hot_water_heat_delivered": {
         "name": "Chaleur fournie à l'eau chaude"
+      },
+      "hub_heat_demand": {
+        "name": "Demande de chaleur"
+      },
+      "hub_demand_room": {
+        "name": "Pièce la plus demandeuse",
+        "state_attributes": {
+          "room_id": {
+            "name": "Pièce"
+          }
+        }
+      },
+      "hub_flow_adjustment": {
+        "name": "Correction de départ",
+        "state_attributes": {
+          "reason": {
+            "name": "Raison",
+            "state": {
+              "hold": "Maintien",
+              "disabled": "Hub arrêté",
+              "off": "Régulation de départ arrêtée",
+              "deficit": "Déficit des pièces (régulation adaptative)",
+              "no_demand": "Aucune demande",
+              "valve_open": "Une vanne est entièrement ouverte",
+              "valves_throttled": "Les vannes étranglent",
+              "min_run": "Durée de marche minimale",
+              "min_off": "Durée d'arrêt minimale"
+            }
+          },
+          "next_step_at": {
+            "name": "Prochaine étape"
+          }
+        }
+      },
+      "hub_valve": {
+        "name": "Vanne"
       }
     },
     "switch": {
@@ -1124,6 +1183,9 @@
       },
       "apply_adaptive_setpoint": {
         "name": "Appliquer la consigne adaptative"
+      },
+      "heating_hub": {
+        "name": "Hub de chauffage"
       }
     },
     "water_heater": {

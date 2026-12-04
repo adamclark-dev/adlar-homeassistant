@@ -291,6 +291,71 @@ Assistant: same network / VLAN, and host networking when Home Assistant runs in 
 use **Reconfigure** to enter the new address. Reserving a fixed IP address for the heat pump in
 your router (DHCP reservation) is still recommended.
 
+## Heating hub (Aurora)
+
+The **Heating** sidebar panel turns the Aurora into a room-by-room heating system. You define
+rooms; each room has thermostatic radiator valves (TRVs, any `climate` entity), optionally its
+own temperature sensor and window sensors, a comfort and an eco temperature and a mode
+(comfort / eco / off, plus a temporary boost). The hub then
+
+- sets every TRV to the room's target. With a room sensor and *TRV compensation* on, the TRV
+  setpoint is raised by how much warmer the TRV reads than the room (0–5 °C), because a valve on
+  a hot radiator otherwise closes too early;
+- switches the TRVs off (or to their minimum) while a window has been open for the open delay,
+  and back on after the close delay;
+- works out which rooms call for heat (start 0.2 °C below target, stop 0.1 °C above), the house
+  heat demand and the room that needs heat most;
+- drives the heat pump from the rooms' real demand (see *Control precedence* below) and switches
+  space heating off when no room calls for heat and on again when one does, respecting the
+  minimum run and off times. Hot water keeps working while space heating is off.
+
+Each room becomes a device with a climate entity (presets comfort, eco and boost), *Calling for
+heat* and *Window open* binary sensors and a *Valve* sensor. On the heat pump device the hub adds
+a *Heating hub* switch (master switch), *Heat demand*, *Demand room* and *Flow adjustment*
+sensors. Events: `hub_heat_off` and `hub_heat_on` when the hub switches space heating.
+
+**Setup**
+
+1. Open **Heating** in the sidebar and choose **Add room**. Pick the area: its TRVs,
+   temperature sensors and window sensors are suggested.
+2. Check the TRVs, the temperature sensor and window sensors, and set the comfort and eco
+   temperatures. Add every room the heat pump heats: the hub switches space heating off when
+   none of its rooms needs heat.
+3. To let the hub drive the flow temperature, turn on **Adaptive control** and **Apply adaptive
+   setpoint** (see below). Without them the hub still controls the TRVs and switches space
+   heating on and off, and the panel warns that the flow adjustment is not applied.
+
+**Valve position (Zigbee TRVs).** Valve-led control needs to know how far each valve is open.
+Zigbee TRVs in Zigbee2MQTT or ZHA usually report it: the hub reads a `pi_heating_demand`,
+`valve_position` or `position` attribute of the TRV, or a sensor of the same device named like
+*PI heating demand*, *valve position* or *position* (configuration numbers such as Sonoff's
+*valve opening degree* are ignored). If it picks the wrong entity, or none, set the valve entity
+per TRV in the room editor. Without valve data (e.g. many Wi-Fi TRVs) the room's temperature
+deficit is used instead.
+
+**Control precedence.** The hub never competes with adaptive control for the setpoint:
+
+1. TRVs are written only by the hub. A change made on the TRV itself is overwritten; change the
+   room's climate entity or use the panel.
+2. The heat pump setpoint is written only by adaptive control. While the hub is on, has rooms and
+   its flow control is not *off*, it is an **input** of adaptive control: the weighted room
+   temperature and weighted room target replace the indoor temperature source and the *Desired
+   indoor temperature* number, and in *valve-led* mode the hub's flow adjustment (at most ±3 °C,
+   one step per control interval: up when a valve is fully open and its room is still cold, down
+   when all valves are throttling) is added in the adaptive cycle like the wind correction. In
+   *deficit* mode there is no adjustment; adaptive control's PI works on the weighted room
+   deficit. Flow control *off* leaves adaptive control untouched (the hub only drives the TRVs).
+3. Only the hub switches space heating off and on, and it only switches it on again when it
+   switched it off itself: a unit you switched off or set to hot water only stays that way, and a
+   unit that is cooling is never touched. Turning the hub off switches heating back on if the hub
+   had switched it off.
+
+**Do not combine** the hub with RoomMind, Better Thermostat or the TRVs' own schedules on the
+same TRVs: two controllers will fight. The panel warns when it detects RoomMind or Better
+Thermostat on a TRV.
+
+The panel is in English only for now; the entity names are translated.
+
 ## Adaptive control and the "Apply adaptive setpoint" switch
 
 Adaptive control runs every five minutes and combines indoor comfort (PI or positional control),
@@ -298,7 +363,8 @@ COP efficiency, electricity prices and the building model into a **recommended s
 (sensor + `temperature_adjustment_recommended` event). By default it only *recommends*, exactly
 like the Homey app's simulate mode. Turn on the **Apply adaptive setpoint** switch (off by
 default) to have the integration write the recommendation (rounded, within the device limits) to
-the heat pump's target temperature. Adaptive control needs an indoor temperature source.
+the heat pump's target temperature. Adaptive control needs an indoor temperature source (or the
+heating hub, which then provides the room temperature and target).
 
 ## Events
 
@@ -311,7 +377,8 @@ Discrete events are fired on the HA event bus as `adlar_heatpump_event` with `de
 `expensive_block_approaching`, `price_trend_changed`, `daily_cost_threshold`,
 `power_threshold_exceeded`, `daily_consumption_threshold`, `total_consumption_milestone`,
 `learning_milestone_reached`, `building_insight_detected`, `building_profile_mismatch`,
-`pre_heat_recommendation`, `performance_report_ready`.
+`pre_heat_recommendation`, `performance_report_ready`, and the heating hub's `hub_heat_off` /
+`hub_heat_on` (field `reason`).
 
 `fault_detected` carries `fault_code` and `fault_description` on the Aurora. On the Fjord it carries
 `code` and `message` when a new fault is logged (DPS 155), and additionally `source: compressor`
@@ -406,6 +473,8 @@ core cards (thermostat, water heater, COP/energy/price graphs, adaptive section)
 - Aurora DPS 18 ("energy today") is not confirmed on all firmware versions.
 - The device accepts one local connection at a time; close other local Tuya clients.
 - No cloud fallback and no Modbus.
+- The heating hub's control tuning (flow steps, valve thresholds) has not been field tested yet;
+  room schedules and presence follow in a later release.
 
 ## Credits
 

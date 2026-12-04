@@ -568,6 +568,12 @@
       },
       "cheap_hours": {
         "name": "Günstige Stunden"
+      },
+      "hub_calling_for_heat": {
+        "name": "Fordert Wärme an"
+      },
+      "hub_window_open": {
+        "name": "Fenster offen"
       }
     },
     "climate": {
@@ -579,6 +585,23 @@
               "normal": "Normal",
               "boost": "Boost"
             }
+          }
+        }
+      },
+      "hub_room": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "comfort": "Komfort",
+              "eco": "Eco",
+              "boost": "Boost"
+            }
+          },
+          "effective_mode": {
+            "name": "Effektiver Modus"
+          },
+          "boost_until": {
+            "name": "Boost bis"
           }
         }
       }
@@ -1101,6 +1124,42 @@
       },
       "hot_water_heat_delivered": {
         "name": "Gelieferte Warmwasserwärme"
+      },
+      "hub_heat_demand": {
+        "name": "Wärmebedarf"
+      },
+      "hub_demand_room": {
+        "name": "Raum mit höchstem Bedarf",
+        "state_attributes": {
+          "room_id": {
+            "name": "Raum"
+          }
+        }
+      },
+      "hub_flow_adjustment": {
+        "name": "Vorlaufkorrektur",
+        "state_attributes": {
+          "reason": {
+            "name": "Grund",
+            "state": {
+              "hold": "Halten",
+              "disabled": "Hub aus",
+              "off": "Vorlaufregelung aus",
+              "deficit": "Raumdefizit (adaptive Regelung)",
+              "no_demand": "Kein Bedarf",
+              "valve_open": "Ein Ventil ist ganz offen",
+              "valves_throttled": "Ventile drosseln",
+              "min_run": "Mindestlaufzeit",
+              "min_off": "Mindeststillstandszeit"
+            }
+          },
+          "next_step_at": {
+            "name": "Nächster Schritt"
+          }
+        }
+      },
+      "hub_valve": {
+        "name": "Ventil"
       }
     },
     "switch": {
@@ -1124,6 +1183,9 @@
       },
       "apply_adaptive_setpoint": {
         "name": "Adaptiven Sollwert anwenden"
+      },
+      "heating_hub": {
+        "name": "Heizungs-Hub"
       }
     },
     "water_heater": {

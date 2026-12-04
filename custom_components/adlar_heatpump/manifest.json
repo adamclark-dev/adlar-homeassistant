@@ -1,6 +1,7 @@
 {
   "domain": "adlar_heatpump",
   "name": "Adlar Heat Pump",
+  "after_dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
   "codeowners": ["@adamclark-dev"],
   "config_flow": true,
   "documentation": "https://github.com/adamclark-dev/adlar-homeassistant",
@@ -9,5 +10,5 @@
   "issue_tracker": "https://github.com/adamclark-dev/adlar-homeassistant/issues",
   "loggers": ["tinytuya"],
   "requirements": ["tinytuya==1.21.2", "tuya-device-sharing-sdk>=0.2.15"],
-  "version": "0.5.0"
+  "version": "0.6.0"
 }

@@ -1,0 +1,309 @@
+"""Websocket API of the heating hub (``adlar_heatpump/hub/...``), used by the Heating panel.
+
+Every command except ``entries`` takes ``entry_id`` (an Aurora config entry with a hub).
+Writes need an admin user. Errors: ``not_found`` (entry / hub / room), ``invalid_format``
+(validation, message ``<field>: <reason>``). ``subscribe`` sends ``{"status": HubStatus}`` at
+once and on every change, at most once per second.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+import json
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.components import websocket_api
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
+import probatio
+
+from ..const import DOMAIN
+from ..core.hub.model import ROOM_MODES, HubValidationError
+from .const import STATUS_THROTTLE
+
+if TYPE_CHECKING:
+    from .manager import HubManager
+
+PREFIX = "adlar_heatpump/hub"
+
+type Handler = Callable[[HomeAssistant, websocket_api.ActiveConnection, dict[str, Any]], Any]
+
+
+def _hub(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> HubManager | None:
+    """Return the hub of ``msg["entry_id"]``, or None after sending ``not_found``."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    hub = None
+    if entry is not None and entry.domain == DOMAIN and entry.state is ConfigEntryState.LOADED:
+        hub = getattr(entry.runtime_data, "hub", None)
+    if hub is None:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_FOUND, "No heating hub for this entry"
+        )
+    return hub
+
+
+def _room_not_found(connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Room not found")
+
+
+def _invalid(
+    connection: websocket_api.ActiveConnection, msg: dict[str, Any], err: HubValidationError
+) -> None:
+    connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{PREFIX}/entries"})
+@callback
+def ws_entries(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Aurora entries with a heating hub."""
+    entries = [
+        {"entry_id": entry.entry_id, "title": entry.title}
+        for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+        if getattr(entry.runtime_data, "hub", None) is not None
+    ]
+    connection.send_result(msg["id"], {"entries": entries})
+
+
+@websocket_api.websocket_command(
+    {probatio.Required("type"): f"{PREFIX}/config/get", probatio.Required("entry_id"): str}
+)
+@callback
+def ws_config_get(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return the hub configuration."""
+    if (hub := _hub(hass, connection, msg)) is not None:
+        connection.send_result(msg["id"], {"config": hub.config.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/settings/save",
+        probatio.Required("entry_id"): str,
+        probatio.Required("settings"): dict,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_settings_save(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Save (partial) settings."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    try:
+        await hub.async_save_settings(msg["settings"])
+    except HubValidationError as err:
+        _invalid(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {"config": hub.config.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/enabled/set",
+        probatio.Required("entry_id"): str,
+        probatio.Required("enabled"): bool,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_enabled_set(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Master switch."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    await hub.async_set_enabled(msg["enabled"])
+    connection.send_result(msg["id"], {"config": hub.config.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/room/save",
+        probatio.Required("entry_id"): str,
+        probatio.Required("room"): dict,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_room_save(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Create (no id) or update a room."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    try:
+        room = await hub.async_save_room(msg["room"])
+    except KeyError:
+        _room_not_found(connection, msg)
+        return
+    except HubValidationError as err:
+        _invalid(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {"room": room.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/room/delete",
+        probatio.Required("entry_id"): str,
+        probatio.Required("room_id"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_room_delete(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Delete a room (its entities and device too)."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    try:
+        await hub.async_delete_room(msg["room_id"])
+    except KeyError:
+        _room_not_found(connection, msg)
+        return
+    connection.send_result(msg["id"], {"room_id": msg["room_id"]})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/room/boost",
+        probatio.Required("entry_id"): str,
+        probatio.Required("room_id"): str,
+        probatio.Optional("minutes"): probatio.All(int, probatio.Range(min=0, max=1440)),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_room_boost(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Boost a room (no minutes = the setting, 0 = cancel)."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    try:
+        await hub.async_set_boost(msg["room_id"], msg.get("minutes"))
+    except KeyError:
+        _room_not_found(connection, msg)
+        return
+    connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/room/mode",
+        probatio.Required("entry_id"): str,
+        probatio.Required("room_id"): str,
+        probatio.Required("mode"): probatio.In(ROOM_MODES),
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_room_mode(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Set a room's manual mode."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    try:
+        room = await hub.async_set_mode(msg["room_id"], msg["mode"])
+    except KeyError:
+        _room_not_found(connection, msg)
+        return
+    connection.send_result(msg["id"], {"room": room.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/area/suggest",
+        probatio.Required("entry_id"): str,
+        probatio.Required("area_id"): str,
+    }
+)
+@callback
+def ws_area_suggest(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """TRVs, temperature sensors, window sensors and valve entities of an area."""
+    if (hub := _hub(hass, connection, msg)) is not None:
+        connection.send_result(msg["id"], hub.suggest_for_area(msg["area_id"]))
+
+
+@websocket_api.websocket_command(
+    {probatio.Required("type"): f"{PREFIX}/subscribe", probatio.Required("entry_id"): str}
+)
+@callback
+def ws_subscribe(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Live ``HubStatus`` (throttled to one message per second, unchanged ones skipped)."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    msg_id = msg["id"]
+    last_sent: dict[str, Any] = {"json": None, "at": 0.0}
+    pending: list[CALLBACK_TYPE] = []
+
+    @callback
+    def send() -> None:
+        status = hub.status()
+        encoded = json.dumps(status, sort_keys=True, default=str)
+        last_sent["at"] = hass.loop.time()
+        if encoded == last_sent["json"]:
+            return
+        last_sent["json"] = encoded
+        connection.send_message(websocket_api.event_message(msg_id, {"status": status}))
+
+    @callback
+    def delayed(_now: Any) -> None:
+        pending.clear()
+        send()
+
+    @callback
+    def on_change() -> None:
+        if pending:
+            return
+        wait = last_sent["at"] + STATUS_THROTTLE - hass.loop.time()
+        if wait <= 0:
+            send()
+        else:
+            pending.append(async_call_later(hass, wait, delayed))
+
+    remove = hub.async_add_status_listener(on_change)
+
+    @callback
+    def unsubscribe() -> None:
+        remove()
+        while pending:
+            pending.pop()()
+
+    connection.subscriptions[msg_id] = unsubscribe
+    connection.send_result(msg_id)
+    send()
+
+
+HANDLERS: tuple[Handler, ...] = (
+    ws_entries,
+    ws_config_get,
+    ws_settings_save,
+    ws_enabled_set,
+    ws_room_save,
+    ws_room_delete,
+    ws_room_boost,
+    ws_room_mode,
+    ws_area_suggest,
+    ws_subscribe,
+)
+
+
+@callback
+def async_register_websocket_commands(hass: HomeAssistant) -> None:
+    """Register the hub commands (integration-wide, in ``async_setup``)."""
+    for handler in HANDLERS:
+        websocket_api.async_register_command(hass, handler)

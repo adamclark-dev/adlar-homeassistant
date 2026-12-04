@@ -32,8 +32,14 @@ custom_components/adlar_heatpump/
   diagnostics.py services.yaml strings.json translations/{en,nl,de,fr}.json icons.json brand/
   profiles/  data-only DPS definitions per model (base.py, aurora.py, fjord.py)
   core/      pure logic: cop/ energy/ adaptive/ building/ forecast/ report/ calculators/ util/
+             hub/
   smart/     HA glue running core/: manager (timers, Stores, events), entities, sources,
              price entity adapter, weather fetch, integration actions, options schema
+  hub/       heating hub glue (Aurora): manager (rooms, TRV writes, heat on/off, input of
+             adaptive control), room/house entities, websocket API, sidebar panel; pure logic
+             in core/hub/
+  frontend/  built panel bundle (adlar-heating-panel.js, committed; do not edit by hand)
+frontend/    panel source (Lit 3 + TypeScript + Vite), builds into the folder above
 tests/       pytest (pytest-homeassistant); tests/parity/ compares core/ with TS goldens
 examples/lovelace-dashboard.yaml
 ```

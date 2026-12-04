@@ -18,6 +18,11 @@ Deviations from the TS service:
 - Forecast advice is an input (computed by the forecast module upstream).
 - Not ported: the v2.13.0 accumulator migration and other Homey store migrations, timers.
 - REPLICATED on purpose: the positional manual-mode coast oscillation (ADR-065 D6, PORT_SPEC #10).
+- Added (0.6.0, no TS original): ``CycleInputs.hub_offset``, the heating hub's valve-led flow
+  adjustment (°C, cumulative). It is an additive component like the wind correction: positional
+  control adds the offset itself to the final adjustment (it is relative to the basis), classic
+  control adds the change of the offset since the previous cycle (its accumulator is relative to
+  the current setpoint, so adding the full offset every cycle would compound). 0 = TS behaviour.
 """
 
 from __future__ import annotations
@@ -176,6 +181,7 @@ class CycleInputs:
     forecast_wind_speed: float | None = None  # Open-Meteo fallback for wind correction
     forecast_advice: ForecastAdvice | None = None
     forecast_cop_correction_pct: float | None = None
+    hub_offset: float = 0.0  # heating hub flow adjustment (°C, cumulative; 0.6.0 addition)
 
 
 @dataclass(slots=True)
@@ -214,6 +220,7 @@ _PERSISTED_FIELDS = frozenset(
         "curve_user_set",
         "last_dps4",
         "stored_indoor_staleness",
+        "last_hub_offset",  # 0.6.0 addition: the hub offset is persisted too
     }
 )
 
@@ -253,6 +260,7 @@ class AdaptiveState:
     last_forecast_advice_signature: str | None = None
     simulated_target_temp: float | None = None
     last_control_cycle_time: float = 0
+    last_hub_offset: float = 0  # hub offset already handed to the classic accumulator
 
     def to_dict(self) -> dict[str, Any]:
         """Return the persisted form."""
@@ -276,6 +284,10 @@ class AdaptiveState:
             state.flat_basis = None
         if not isinstance(state.accumulated_adjustment, int | float):
             state.accumulated_adjustment = 0
+        if not isinstance(state.last_hub_offset, int | float) or isinstance(
+            state.last_hub_offset, bool
+        ):
+            state.last_hub_offset = 0
         return state
 
 
@@ -1040,6 +1052,16 @@ class AdaptiveController:
             combined["breakdown"]["wind"] = wind_correction
             combined["reasoning"].append(
                 f"Wind (additive): +{js_to_fixed(wind_correction, 2)}°C compensation for wind-driven heat loss"
+            )
+
+        # heating hub flow adjustment (0.6.0 addition, see the module docstring)
+        hub_component = inputs.hub_offset if positional else inputs.hub_offset - s.last_hub_offset
+        s.last_hub_offset = inputs.hub_offset
+        if hub_component != 0:
+            combined["finalAdjustment"] += hub_component
+            combined["breakdown"]["hub"] = hub_component
+            combined["reasoning"].append(
+                f"Heating hub (additive): {js_to_fixed(hub_component, 2)}°C valve-led flow adjustment"
             )
 
         # ADR-059 W1 accumulator (classic only, ADR-065 D5)

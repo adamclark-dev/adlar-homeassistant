@@ -1,0 +1,1077 @@
+"""Heating hub manager: runs the pure ``core/hub`` logic for one Aurora config entry.
+
+The hub owns the room configuration (Store ``adlar_heatpump.<entry_id>.hub``), watches the
+rooms' TRVs, temperature sensors, valve entities and window sensors, writes the TRVs
+(``climate.set_temperature`` / ``climate.set_hvac_mode``), switches the heat pump's space
+heating on/off and feeds the adaptive control.
+
+Control precedence (one writer per output, never two competing ones):
+
+1. **TRVs** are written only by the hub (while it is enabled). A manual TRV change is
+   overwritten at the next evaluation; change the room's climate entity instead.
+2. **Heat pump setpoint (DPS 4)** is written only by adaptive control
+   (``SmartManager._async_apply_recommendation``, needs *Adaptive control* and *Apply adaptive
+   setpoint* on). While the hub is enabled, has rooms and ``flow_control`` is not ``off``, it is
+   an *input* of adaptive control (:meth:`SmartManager.set_hub_input`):
+
+   * the weighted room temperature and weighted room target replace the indoor temperature
+     source and the *Desired indoor temperature* number;
+   * ``valve_led``: the valve-led flow adjustment (±3 °C) is added in the adaptive cycle like
+     the wind correction; ``deficit``: no adjustment, the adaptive PI works on the weighted
+     room deficit.
+
+   Without adaptive control applying its setpoint, the hub's flow adjustment is computed and
+   shown but not applied (warning ``adaptive_control_off``). With no heated room that has a
+   temperature, adaptive control falls back to its configured indoor source.
+3. **Heat pump on/off**: only the hub switches space heating off (no room calls for heat, all
+   room temperatures known, ran ``min_run``) and on again (only when the hub switched it off,
+   after ``min_off``), through the same mode composition as the climate entity, so a hot water
+   part of the mode is kept. A unit that is cooling, or that the user switched off, is not
+   switched on. Disabling the hub (or ``flow_control = off``) switches heating back on if the
+   hub had switched it off (after ``min_off``, like every hub switch).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+import logging
+import re
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
+    DOMAIN as CLIMATE_DOMAIN,
+    SERVICE_SET_HVAC_MODE,
+    SERVICE_SET_TEMPERATURE,
+)
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    ATTR_FRIENDLY_NAME,
+    ATTR_TEMPERATURE,
+    EVENT_HOMEASSISTANT_STOP,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    Platform,
+    UnitOfTemperature,
+)
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    State,
+    callback,
+)
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import TemperatureConverter
+
+from ..const import DOMAIN
+from ..core.hub.demand import DemandResult, house_demand, weighted_indoor
+from ..core.hub.flow import FlowState, flow_step, heat_request, heat_wait_reason
+from ..core.hub.model import HubConfig, HubSettings, Room
+from ..core.hub.room import RoomState, WindowState, evaluate_room, room_temperature
+from ..core.hub.trv import (
+    TrvCommand,
+    TrvInfo,
+    parse_pct,
+    plan_trv,
+    valve_entity_rank,
+    valve_from_attributes,
+)
+from ..entity import async_write_mode, mode_state
+from ..smart.const import SOURCE_INDOOR
+from ..smart.manager import HubInput
+from ..smart.sources import read_state, reported_ms
+from .const import (
+    CONFLICT_NAMES,
+    CONFLICT_PLATFORMS,
+    EVALUATE_DELAY,
+    EVENT_HUB_HEAT_OFF,
+    EVENT_HUB_HEAT_ON,
+    FIRST_EVALUATE_DELAY,
+    HUB_SAVE_DELAY,
+    HUB_STORE_VERSION,
+    ROOM_ENTITY_KINDS,
+    SENSOR_STALE_MS,
+    TICK_INTERVAL,
+    TRV_WRITE_TIMEOUT,
+    hub_store_key,
+    room_device_identifier,
+    room_unique_id,
+)
+
+if TYPE_CHECKING:
+    from .. import AdlarConfigEntry
+    from ..coordinator import AdlarCoordinator
+    from ..smart.manager import SmartManager
+
+_LOGGER = logging.getLogger(__name__)
+
+HEATING_SPACES = frozenset({"heat", "floor_heat"})
+
+
+def _now_ms() -> float:
+    return dt_util.utcnow().timestamp() * 1000
+
+
+def iso_from_ms(value: float | None) -> str | None:
+    """ISO 8601 UTC timestamp (status payloads), None for None / 0."""
+    if not value:
+        return None
+    return datetime.fromtimestamp(value / 1000, tz=UTC).isoformat()
+
+
+def _float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except TypeError, ValueError:
+        return None
+
+
+@dataclass(slots=True)
+class RoomRuntime:
+    """Runtime state of one room (boost and last on-mode are persisted)."""
+
+    window: WindowState = field(default_factory=WindowState)
+    calling: bool = False
+    boost_until_ms: float = 0
+    last_on_mode: str = "comfort"
+    state: RoomState | None = None
+
+
+def find_valve_entity(hass: HomeAssistant, trv_entity_id: str) -> str | None:
+    """Best same-device sensor / number reporting the valve opening of a TRV."""
+    registry = er.async_get(hass)
+    entry = registry.async_get(trv_entity_id)
+    if entry is None or entry.device_id is None:
+        return None
+    best: tuple[int, str] | None = None
+    for other in er.async_entries_for_device(registry, entry.device_id):
+        if other.entity_id == trv_entity_id or other.disabled_by is not None:
+            continue
+        rank = valve_entity_rank(
+            other.domain,
+            (
+                other.entity_id.split(".", 1)[1],
+                other.unique_id,
+                other.original_name or "",
+                other.translation_key or "",
+            ),
+        )
+        if rank is not None and (best is None or (rank, other.entity_id) < best):
+            best = (rank, other.entity_id)
+    return best[1] if best else None
+
+
+def conflict_name(hass: HomeAssistant, trv_entity_id: str) -> str | None:
+    """Display name of another integration controlling this TRV (``TrvStatus.conflict``)."""
+    platform = detect_conflict(hass, trv_entity_id)
+    return CONFLICT_NAMES.get(platform, platform) if platform is not None else None
+
+
+def detect_conflict(hass: HomeAssistant, trv_entity_id: str) -> str | None:
+    """Platform of another controller of this TRV (Better Thermostat / RoomMind), best effort."""
+    registry = er.async_get(hass)
+    entry = registry.async_get(trv_entity_id)
+    if entry is not None:
+        if entry.platform in CONFLICT_PLATFORMS:
+            return entry.platform
+        if entry.device_id is not None:
+            for other in er.async_entries_for_device(registry, entry.device_id):
+                if other.domain == CLIMATE_DOMAIN and other.platform in CONFLICT_PLATFORMS:
+                    return other.platform
+    pattern = re.compile(re.escape(trv_entity_id) + r"(?![a-z0-9_])")
+    for domain in CONFLICT_PLATFORMS:
+        for config_entry in hass.config_entries.async_entries(domain):
+            if pattern.search(repr(dict(config_entry.data))) or pattern.search(
+                repr(dict(config_entry.options))
+            ):
+                return domain
+    return None
+
+
+class HubManager:
+    """Owns the heating hub of one Aurora config entry."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: AdlarConfigEntry,
+        coordinator: AdlarCoordinator,
+        smart: SmartManager | None,
+    ) -> None:
+        """Create an empty hub (the configuration is loaded in :meth:`async_start`)."""
+        self.hass = hass
+        self.entry = entry
+        self.coordinator = coordinator
+        self.smart = smart
+        self.config = HubConfig()
+        self.flow = FlowState()
+        self.rooms_rt: dict[str, RoomRuntime] = {}
+        self.room_states: list[RoomState] = []
+        self.demand = DemandResult(0, None)
+        self.warnings: list[dict[str, str]] = []
+        self._room_status: list[dict[str, Any]] = []
+        self._trv_writes: dict[str, float] = {}
+        self._trv_commands: dict[str, TrvCommand] = {}
+        self._wait_reason: str | None = None
+        self._store: Store[dict[str, Any]] = Store(
+            hass, HUB_STORE_VERSION, hub_store_key(entry.entry_id)
+        )
+        self._listeners: list[CALLBACK_TYPE] = []
+        self._status_listeners: list[CALLBACK_TYPE] = []
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._track_unsub: CALLBACK_TYPE | None = None
+        self._flow_unsub: CALLBACK_TYPE | None = None
+        self._soon_unsub: CALLBACK_TYPE | None = None
+        self._due_unsub: CALLBACK_TYPE | None = None
+        self._stop_unsub: CALLBACK_TYPE | None = None
+        self._lock = asyncio.Lock()
+        self._started = False
+
+    # ------------------------------------------------------------------ properties
+
+    @property
+    def device_id(self) -> str:
+        """Tuya device id of the heat pump (prefix of unique ids)."""
+        return self.coordinator.device_id
+
+    @callback
+    def heat_pump_device_registry_id(self) -> str:
+        """Device registry id of the heat pump (registered here if not yet, so rooms can link)."""
+        device = dr.async_get(self.hass).async_get_or_create_from_info(
+            config_entry_id=self.entry.entry_id, device_info=self.coordinator.device_info
+        )
+        return device.id
+
+    @property
+    def settings(self) -> HubSettings:
+        """Current hub settings."""
+        return self.config.settings
+
+    @property
+    def flow_active(self) -> bool:
+        """The hub feeds adaptive control and switches heating (enabled, rooms, flow on)."""
+        return (
+            self.config.enabled and bool(self.config.rooms) and self.settings.flow_control != "off"
+        )
+
+    def room(self, room_id: str) -> Room | None:
+        """Return a configured room by id."""
+        return self.config.room(room_id)
+
+    def runtime(self, room_id: str) -> RoomRuntime:
+        """Runtime state of a room (created on demand)."""
+        return self.rooms_rt.setdefault(room_id, RoomRuntime())
+
+    def room_state(self, room_id: str) -> RoomState | None:
+        """Latest evaluated state of a room."""
+        rt = self.rooms_rt.get(room_id)
+        return rt.state if rt else None
+
+    def boost_active(self, room_id: str) -> bool:
+        """Return whether the room's boost runs."""
+        rt = self.rooms_rt.get(room_id)
+        return rt is not None and rt.boost_until_ms > _now_ms()
+
+    # ------------------------------------------------------------------ listeners
+
+    @callback
+    def async_add_listener(self, update_callback: CALLBACK_TYPE) -> CALLBACK_TYPE:
+        """Entity update callback (hub state changed); returns the remover."""
+        self._listeners.append(update_callback)
+        return lambda: self._listeners.remove(update_callback)
+
+    @callback
+    def async_add_status_listener(self, update_callback: CALLBACK_TYPE) -> CALLBACK_TYPE:
+        """Status subscription callback (also called on heat pump updates)."""
+        self._status_listeners.append(update_callback)
+        return lambda: self._status_listeners.remove(update_callback)
+
+    @callback
+    def _notify(self) -> None:
+        for update_callback in list(self._listeners):
+            update_callback()
+        self._notify_status()
+
+    @callback
+    def _notify_status(self) -> None:
+        for update_callback in list(self._status_listeners):
+            update_callback()
+
+    # ------------------------------------------------------------------ persistence
+
+    def _data_to_save(self) -> dict[str, Any]:
+        return {
+            "config": self.config.to_dict(),
+            "flow": self.flow.to_dict(),
+            "rooms": {
+                room_id: {"boost_until_ms": rt.boost_until_ms, "last_on_mode": rt.last_on_mode}
+                for room_id, rt in self.rooms_rt.items()
+                if self.config.room(room_id) is not None
+            },
+        }
+
+    @callback
+    def _schedule_save(self) -> None:
+        self._store.async_delay_save(self._data_to_save, HUB_SAVE_DELAY)
+
+    def _restore(self, data: Mapping[str, Any]) -> None:
+        self.config = HubConfig.from_dict(data.get("config"))
+        self.flow = FlowState.from_dict(data.get("flow"))
+        rooms = data.get("rooms")
+        if not isinstance(rooms, Mapping):
+            return
+        for room in self.config.rooms:
+            raw = rooms.get(room.id)
+            if not isinstance(raw, Mapping):
+                continue
+            rt = self.runtime(room.id)
+            rt.boost_until_ms = _float(raw.get("boost_until_ms")) or 0
+            if raw.get("last_on_mode") in ("comfort", "eco"):
+                rt.last_on_mode = raw["last_on_mode"]
+
+    async def async_remove_store(self) -> None:
+        """Delete the persisted hub (entry removed)."""
+        await self._store.async_remove()
+
+    # ------------------------------------------------------------------ lifecycle
+
+    async def async_start(self) -> None:
+        """Load the configuration, watch the room entities and start the timers."""
+        self._restore(await self._store.async_load() or {})
+        self._remove_orphan_devices()
+        self._resubscribe()
+        self._start_flow_timer()
+        self._unsubs.append(async_track_time_interval(self.hass, self._async_tick, TICK_INTERVAL))
+        self._unsubs.append(self.coordinator.async_add_listener(self._notify_status))
+        if self.smart is not None:
+            self._unsubs.append(self.smart.async_add_listener(self._notify_status))
+        self._stop_unsub = self.hass.bus.async_listen_once(
+            EVENT_HOMEASSISTANT_STOP, self._async_on_hass_stop
+        )
+        self._started = True
+        self._schedule_evaluate(FIRST_EVALUATE_DELAY)
+
+    async def _async_on_hass_stop(self, _event: Event) -> None:
+        self._stop_unsub = None
+        await self.async_stop()
+
+    async def async_stop(self) -> None:
+        """Stop timers and listeners, release the adaptive control input, save."""
+        if not self._started:
+            return
+        self._started = False
+        for unsub in (
+            self._track_unsub,
+            self._flow_unsub,
+            self._soon_unsub,
+            self._due_unsub,
+            self._stop_unsub,
+        ):
+            if unsub is not None:
+                unsub()
+        self._track_unsub = self._flow_unsub = self._soon_unsub = None
+        self._due_unsub = self._stop_unsub = None
+        while self._unsubs:
+            self._unsubs.pop()()
+        if self.smart is not None:
+            self.smart.set_hub_input(None)
+        await self._store.async_save(self._data_to_save())
+
+    @callback
+    def _resubscribe(self) -> None:
+        """Watch the state of every entity the rooms use."""
+        if self._track_unsub is not None:
+            self._track_unsub()
+            self._track_unsub = None
+        watched: set[str] = set()
+        for room in self.config.rooms:
+            watched.update(room.trvs)
+            watched.update(room.window_sensors)
+            watched.update(room.valve_entities.values())
+            if room.temperature_sensor:
+                watched.add(room.temperature_sensor)
+            for trv in room.trvs:
+                if trv not in room.valve_entities and (valve := find_valve_entity(self.hass, trv)):
+                    watched.add(valve)
+        if watched:
+            self._track_unsub = async_track_state_change_event(
+                self.hass, sorted(watched), self._on_state_change
+            )
+
+    @callback
+    def _on_state_change(self, _event: Event[EventStateChangedData]) -> None:
+        self._schedule_evaluate(EVALUATE_DELAY)
+
+    @callback
+    def _start_flow_timer(self) -> None:
+        if self._flow_unsub is not None:
+            self._flow_unsub()
+        self._flow_unsub = async_track_time_interval(
+            self.hass,
+            self._async_flow_tick,
+            timedelta(minutes=self.settings.control_interval_min),
+        )
+
+    @callback
+    def _schedule_evaluate(self, delay: float) -> None:
+        """Evaluate soon (debounced: an already pending evaluation is kept)."""
+        if self._soon_unsub is not None or not self._started:
+            return
+
+        async def _run(_now: datetime) -> None:
+            self._soon_unsub = None
+            await self.async_evaluate()
+
+        self._soon_unsub = async_call_later(self.hass, delay, _run)
+
+    @callback
+    def _schedule_due(self, due_ms: float | None, now_ms: float) -> None:
+        """Evaluate again when a window delay / boost / TRV rate limit ends."""
+        if self._due_unsub is not None:
+            self._due_unsub()
+            self._due_unsub = None
+        if due_ms is None or not self._started:
+            return
+
+        async def _run(_now: datetime) -> None:
+            self._due_unsub = None
+            await self.async_evaluate()
+
+        self._due_unsub = async_call_later(
+            self.hass, max(0.5, (due_ms - now_ms) / 1000 + 0.5), _run
+        )
+
+    async def _async_tick(self, _now: datetime) -> None:
+        await self.async_evaluate()
+
+    async def _async_flow_tick(self, _now: datetime) -> None:
+        await self.async_flow_step()
+
+    # ------------------------------------------------------------------ evaluation
+
+    async def async_evaluate(self) -> None:
+        """Re-evaluate rooms, write TRVs, switch heating, feed adaptive control."""
+        async with self._lock:
+            await self._async_evaluate()
+
+    async def async_flow_step(self) -> None:
+        """One flow-control step (control interval)."""
+        async with self._lock:
+            await self._async_evaluate()
+            if self.flow_active:
+                step = flow_step(self.flow, self.room_states, self.settings, _now_ms())
+                if step:
+                    _LOGGER.debug(
+                        "%s: heating hub flow adjustment %+.1f °C (%s)",
+                        self.entry.title,
+                        step,
+                        self.flow.reason,
+                    )
+                self._push_smart_input()
+                self._schedule_save()
+                self._notify()
+
+    async def _async_evaluate(self) -> None:
+        now = _now_ms()
+        settings = self.settings
+        warnings: list[dict[str, str]] = []
+        states: list[RoomState] = []
+        statuses: list[dict[str, Any]] = []
+        writes: list[tuple[str, TrvCommand]] = []
+        due: list[float] = []
+        for room in self.config.rooms:
+            rt = self.runtime(room.id)
+            trvs = [self._trv_info(entity_id) for entity_id in room.trvs]
+            valves = {trv.entity_id: self._valve_pct(room, trv.entity_id) for trv in trvs}
+            sensor = self._sensor_temperature(room, now, warnings)
+            temperature = room_temperature(
+                sensor,
+                [
+                    trv.current_temperature
+                    for trv in trvs
+                    if trv.available and trv.current_temperature is not None
+                ],
+            )
+            if temperature is None and room.mode != "off":
+                warnings.append({"key": "no_temperature", "room_id": room.id})
+            rt.window.observe(self._window_raw(room), now)
+            if (
+                window_due := rt.window.evaluate(
+                    now, settings.window_open_delay_s, settings.window_close_delay_s
+                )
+            ) is not None:
+                due.append(window_due)
+            boost_active = rt.boost_until_ms > now
+            if rt.boost_until_ms and not boost_active:
+                rt.boost_until_ms = 0
+                self._schedule_save()
+            elif boost_active:
+                due.append(rt.boost_until_ms)
+            known = [value for value in valves.values() if value is not None]
+            state = evaluate_room(
+                room,
+                temperature=temperature,
+                window_open=rt.window.effective,
+                boost_active=boost_active,
+                was_calling=rt.calling,
+                valve_pct=max(known) if known else None,
+                boost_delta_c=settings.boost_delta_c,
+            )
+            rt.calling = state.calling
+            rt.state = state
+            states.append(state)
+
+            compensate = room.trv_compensation and sensor is not None
+            trv_status: list[dict[str, Any]] = []
+            for trv in trvs:
+                conflict = conflict_name(self.hass, trv.entity_id)
+                if conflict is not None:
+                    warnings.append(
+                        {"key": "conflict", "room_id": room.id, "entity_id": trv.entity_id}
+                    )
+                if not trv.available:
+                    warnings.append(
+                        {"key": "trv_unavailable", "room_id": room.id, "entity_id": trv.entity_id}
+                    )
+                if self.config.enabled:
+                    plan = plan_trv(
+                        trv,
+                        state.target,
+                        room_temperature=sensor,
+                        compensate=compensate,
+                        last_write_ms=self._trv_writes.get(trv.entity_id),
+                        now_ms=now,
+                        last_command=self._trv_commands.get(trv.entity_id),
+                    )
+                    if plan.command is not None:
+                        writes.append((trv.entity_id, plan.command))
+                        self._trv_writes[trv.entity_id] = now
+                        self._trv_commands[trv.entity_id] = plan.command
+                    if plan.retry_at_ms is not None:
+                        due.append(plan.retry_at_ms)
+                trv_status.append(self._trv_status(trv, valves[trv.entity_id], conflict))
+            if (
+                self.config.enabled
+                and settings.flow_control == "valve_led"
+                and trvs
+                and state.heated
+                and not known
+            ):
+                warnings.append({"key": "no_valve", "room_id": room.id})
+            statuses.append(self._room_status_dict(room, rt, state, trv_status))
+
+        self.room_states = states
+        self._room_status = statuses
+        if self.config.enabled and not self.config.rooms:
+            warnings.append({"key": "no_rooms"})
+        self.demand = house_demand(states)
+        await self._async_control_heat_pump(now, warnings)
+        self._push_smart_input()
+        if self.flow_active and self.smart is not None and not self.smart.applies_setpoint:
+            warnings.append({"key": "adaptive_control_off"})
+        self.warnings = warnings
+        if writes:
+            self.entry.async_create_task(
+                self.hass, self._async_write_trvs(writes), "adlar_heatpump hub TRV writes"
+            )
+        self._schedule_due(min(due) if due else None, now)
+        self._notify()
+
+    # ---- inputs
+
+    def _to_celsius(self, value: Any) -> float | None:
+        number = _float(value)
+        if number is None:
+            return None
+        unit = self.hass.config.units.temperature_unit
+        if unit != UnitOfTemperature.CELSIUS:
+            number = TemperatureConverter.convert(number, unit, UnitOfTemperature.CELSIUS)
+        return number
+
+    def _from_celsius(self, value: float) -> float:
+        unit = self.hass.config.units.temperature_unit
+        if unit != UnitOfTemperature.CELSIUS:
+            return round(TemperatureConverter.convert(value, UnitOfTemperature.CELSIUS, unit), 1)
+        return value
+
+    def _trv_info(self, entity_id: str) -> TrvInfo:
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return TrvInfo(entity_id, available=False)
+        attrs = state.attributes
+        step = _float(attrs.get("target_temp_step"))
+        celsius = self.hass.config.units.temperature_unit == UnitOfTemperature.CELSIUS
+        return TrvInfo(
+            entity_id,
+            available=True,
+            hvac_mode=state.state,
+            hvac_modes=tuple(str(mode) for mode in attrs.get("hvac_modes") or ()),
+            current_temperature=self._to_celsius(attrs.get("current_temperature")),
+            setpoint=self._to_celsius(attrs.get(ATTR_TEMPERATURE)),
+            min_temp=self._to_celsius(attrs.get("min_temp")) or 5.0,
+            max_temp=self._to_celsius(attrs.get("max_temp")) or 30.0,
+            step=step if celsius and step and step > 0 else 0.5,
+        )
+
+    def _valve_pct(self, room: Room, trv_entity_id: str) -> float | None:
+        if (explicit := room.valve_entities.get(trv_entity_id)) is not None:
+            return self._state_pct(explicit)
+        state = self.hass.states.get(trv_entity_id)
+        if state is not None and (value := valve_from_attributes(state.attributes)) is not None:
+            return value
+        if (auto := find_valve_entity(self.hass, trv_entity_id)) is not None:
+            return self._state_pct(auto)
+        return None
+
+    def _state_pct(self, entity_id: str) -> float | None:
+        state = self.hass.states.get(entity_id)
+        return parse_pct(state.state) if state is not None else None
+
+    def _sensor_temperature(
+        self, room: Room, now: float, warnings: list[dict[str, str]]
+    ) -> float | None:
+        if room.temperature_sensor is None:
+            return None
+        state = self.hass.states.get(room.temperature_sensor)
+        value = read_state(self.hass, SOURCE_INDOOR, state)
+        if value is None or state is None:
+            warnings.append(
+                {
+                    "key": "sensor_unavailable",
+                    "room_id": room.id,
+                    "entity_id": room.temperature_sensor,
+                }
+            )
+            return None
+        if now - reported_ms(state) > SENSOR_STALE_MS:
+            warnings.append(
+                {"key": "sensor_stale", "room_id": room.id, "entity_id": room.temperature_sensor}
+            )
+        return value
+
+    def _window_raw(self, room: Room) -> bool:
+        return any(
+            (state := self.hass.states.get(entity_id)) is not None and state.state == STATE_ON
+            for entity_id in room.window_sensors
+        )
+
+    # ---- outputs
+
+    async def _async_write_trvs(self, writes: list[tuple[str, TrvCommand]]) -> None:
+        await asyncio.gather(*(self._async_write_trv(eid, cmd) for eid, cmd in writes))
+
+    async def _async_write_trv(self, entity_id: str, command: TrvCommand) -> None:
+        try:
+            async with asyncio.timeout(TRV_WRITE_TIMEOUT):
+                if command.temperature is not None:
+                    data: dict[str, Any] = {
+                        ATTR_ENTITY_ID: entity_id,
+                        ATTR_TEMPERATURE: self._from_celsius(command.temperature),
+                    }
+                    if command.hvac_mode is not None:
+                        data[ATTR_HVAC_MODE] = command.hvac_mode
+                    _LOGGER.debug("Heating hub: %s -> %s", entity_id, data)
+                    await self.hass.services.async_call(
+                        CLIMATE_DOMAIN, SERVICE_SET_TEMPERATURE, data, blocking=True
+                    )
+                elif command.hvac_mode is not None:
+                    _LOGGER.debug("Heating hub: %s -> %s", entity_id, command.hvac_mode)
+                    await self.hass.services.async_call(
+                        CLIMATE_DOMAIN,
+                        SERVICE_SET_HVAC_MODE,
+                        {ATTR_ENTITY_ID: entity_id, ATTR_HVAC_MODE: command.hvac_mode},
+                        blocking=True,
+                    )
+        except Exception as err:  # noqa: BLE001 - one failing TRV must not stop the others
+            _LOGGER.warning("Heating hub: writing %s failed: %s", entity_id, err)
+
+    def _heat_pump_mode(self) -> tuple[bool, str | None, bool] | None:
+        """(space heating runs, space component, hot water part) or None when unknown."""
+        climate = self.coordinator.profile.climate
+        if climate is None or not self.coordinator.connected:
+            return None
+        if self.coordinator.get_raw(climate.power_dp) is None:
+            return None
+        power, comp = mode_state(self.coordinator, climate.mode, climate.power_dp)
+        if power and comp is None:
+            return None
+        space = comp.space if power and comp is not None else None
+        dhw = self.coordinator.dhw_enabled and bool(power and comp is not None and comp.dhw)
+        return space in HEATING_SPACES, space, dhw
+
+    async def _async_control_heat_pump(self, now: float, warnings: list[dict[str, str]]) -> None:
+        mode = self._heat_pump_mode()
+        if mode is None:
+            if self.config.rooms:
+                warnings.append({"key": "heat_pump_unavailable"})
+            return
+        running, space, dhw = mode
+        self.flow.observe_heat(running, space, now)
+        self._wait_reason = None
+        if space == "cool" and self.flow_active:
+            warnings.append({"key": "heat_pump_cooling"})
+        if not self.flow_active:
+            # give back heating the hub switched off, once it has been off for min_off (the
+            # 60 s tick re-evaluates until then)
+            if (
+                self.flow.heat_off_by_hub
+                and not running
+                and space != "cool"
+                and now - self.flow.heat_changed_ms >= self.settings.min_off_min * 60_000
+            ):
+                await self._async_switch_heat("on", space, dhw, now, "hub_inactive")
+            return
+        request = heat_request(self.flow, self.room_states, self.settings, now, space=space)
+        if request is not None:
+            await self._async_switch_heat(request, space, dhw, now, "rooms")
+            return
+        self._wait_reason = heat_wait_reason(
+            self.flow, self.room_states, self.settings, now, space=space
+        )
+        if (
+            not running
+            and space != "cool"
+            and not self.flow.heat_off_by_hub
+            and any(state.calling for state in self.room_states)
+        ):
+            # switched off (or hot water only) by the user: the hub does not switch it on
+            warnings.append({"key": "dhw_only" if dhw else "heat_pump_off"})
+
+    async def _async_switch_heat(
+        self, request: str, space: str | None, dhw: bool, now: float, reason: str
+    ) -> None:
+        climate = self.coordinator.profile.climate
+        if climate is None:
+            return
+        if request == "off":
+            new_space: str | None = None
+            before = space
+        else:
+            new_space = self.flow.space_before_off or "heat"
+            before = None
+        _LOGGER.info(
+            "%s: heating hub switches space heating %s (%s)", self.entry.title, request, reason
+        )
+        try:
+            await async_write_mode(self.coordinator, climate.mode, climate.power_dp, new_space, dhw)
+        except HomeAssistantError as err:
+            _LOGGER.warning("Heating hub: switching heating %s failed: %s", request, err)
+            return
+        self.flow.heat_running = request == "on"
+        self.flow.heat_changed_ms = now
+        self.flow.heat_off_by_hub = request == "off"
+        if request == "off":
+            self.flow.space_before_off = before
+        self.coordinator.async_fire_event(
+            EVENT_HUB_HEAT_ON if request == "on" else EVENT_HUB_HEAT_OFF, {"reason": reason}
+        )
+        self._schedule_save()
+
+    @callback
+    def _push_smart_input(self) -> None:
+        if self.smart is None:
+            return
+        indoor = weighted_indoor(self.room_states) if self.flow_active else None
+        if indoor is None:
+            self.smart.set_hub_input(None)
+            return
+        offset = self.flow.adjustment_c if self.settings.flow_control == "valve_led" else 0.0
+        self.smart.set_hub_input(HubInput(indoor.temperature, indoor.target, offset))
+
+    # ------------------------------------------------------------------ status
+
+    def _trv_status(
+        self, trv: TrvInfo, valve: float | None, conflict: str | None
+    ) -> dict[str, Any]:
+        state = self.hass.states.get(trv.entity_id)
+        name = state.attributes.get(ATTR_FRIENDLY_NAME) if state is not None else None
+        return {
+            "entity_id": trv.entity_id,
+            "name": str(name) if name else trv.entity_id,
+            "available": trv.available,
+            "temperature": trv.current_temperature,
+            "setpoint": trv.setpoint,
+            "hvac_mode": trv.hvac_mode,
+            "valve_pct": valve,
+            "conflict": conflict,
+        }
+
+    def _room_status_dict(
+        self, room: Room, rt: RoomRuntime, state: RoomState, trvs: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        return {
+            "id": room.id,
+            "name": room.name,
+            "area_id": room.area_id,
+            "temperature": state.temperature,
+            "target": state.target,
+            "mode": room.mode,
+            "effective_mode": state.effective_mode,
+            "boost_until": iso_from_ms(rt.boost_until_ms),
+            "calling": state.calling,
+            "window_open": rt.window.effective,
+            "valve_pct": state.valve_pct,
+            "deficit": state.deficit,
+            "trvs": trvs,
+        }
+
+    def _heat_pump_status(self) -> dict[str, Any]:
+        get = self.coordinator.get_value
+        values = self.smart.values if self.smart is not None else {}
+
+        def num(value: Any) -> float | None:
+            return _float(value) if value is not None else None
+
+        def flag(value: Any) -> bool | None:
+            return value if isinstance(value, bool) else None
+
+        power_w = values.get("measured_power")
+        if power_w is None:
+            power_w = get("electric_power")
+        mode = get("mode")
+        return {
+            "available": self.coordinator.connected,
+            "power": flag(get("power")),
+            "mode": mode if isinstance(mode, str) else None,
+            "compressor_running": flag(get("compressor")),
+            "defrost": flag(get("defrost")),
+            "flow_temp": num(get("outlet_temperature")),
+            "return_temp": num(get("inlet_temperature")),
+            "outdoor_temp": num(get("ambient_temperature")),
+            "setpoint": num(get("target_temperature")),
+            "cop": num(values.get("cop")),
+            "power_w": num(power_w),
+            "daily_cost": num(values.get("energy_cost_daily")),
+        }
+
+    @property
+    def flow_reason(self) -> str:
+        """``flow.reason``: hub / flow control off, a waiting heat request, else the step's."""
+        if not self.config.enabled:
+            return "disabled"
+        if self.settings.flow_control == "off":
+            return "off"
+        if not self.config.rooms:
+            return "no_demand"
+        return self._wait_reason or self.flow.reason
+
+    def status(self) -> dict[str, Any]:
+        """Return the websocket ``HubStatus``."""
+        return {
+            "enabled": self.config.enabled,
+            "heat_pump": self._heat_pump_status(),
+            "demand_pct": self.demand.demand_pct,
+            "demand_room_id": self.demand.demand_room_id,
+            "flow": {
+                "adjustment_c": self.flow.adjustment_c,
+                "reason": self.flow_reason,
+                "next_step_at": iso_from_ms(self.flow.next_step_at(self.settings))
+                if self.flow_active
+                else None,
+            },
+            "rooms": [*self._room_status],
+            "warnings": [*self.warnings],
+        }
+
+    def diagnostics(self) -> dict[str, Any]:
+        """Hub configuration and latest status for config-entry diagnostics."""
+        return {
+            "config": self.config.to_dict(),
+            "flow": self.flow.to_dict(),
+            "flow_active": self.flow_active,
+            "status": self.status(),
+        }
+
+    # ------------------------------------------------------------------ configuration
+
+    async def _async_config_changed(self, *, timers: bool = False) -> None:
+        self._schedule_save()
+        self._resubscribe()
+        if timers:
+            self._start_flow_timer()
+        await self.async_evaluate()
+
+    async def async_set_enabled(self, enabled: bool) -> None:
+        """Master switch."""
+        self.config.enabled = enabled
+        await self._async_config_changed()
+
+    async def async_save_settings(self, data: Mapping[str, Any]) -> None:
+        """Apply (partial) settings; raises HubValidationError."""
+        previous = self.settings
+        self.config.settings = previous.merged(data)
+        await self._async_config_changed(
+            timers=previous.control_interval_min != self.settings.control_interval_min
+        )
+
+    async def async_save_room(self, data: Mapping[str, Any]) -> Room:
+        """Create or update a room; raises KeyError / HubValidationError."""
+        room, created = self.config.save_room(data, uuid4().hex)
+        if room.mode != "off":
+            self.runtime(room.id).last_on_mode = room.mode
+        if created:
+            self._add_room_entities(room)
+        else:
+            self._update_room_device(room)
+        await self._async_config_changed()
+        return room
+
+    async def async_delete_room(self, room_id: str) -> None:
+        """Delete a room, its entities and its device; raises KeyError."""
+        self.config.remove_room(room_id)
+        self.rooms_rt.pop(room_id, None)
+        self._remove_room_entities(room_id)
+        await self._async_config_changed()
+
+    async def async_set_boost(self, room_id: str, minutes: int | None) -> None:
+        """Boost a room for ``minutes`` (None = the setting, 0 = cancel); raises KeyError."""
+        if self.config.room(room_id) is None:
+            raise KeyError(room_id)
+        if minutes is None:
+            minutes = self.settings.boost_minutes
+        rt = self.runtime(room_id)
+        rt.boost_until_ms = _now_ms() + minutes * 60_000 if minutes > 0 else 0
+        self._schedule_save()
+        await self.async_evaluate()
+
+    async def async_set_mode(self, room_id: str, mode: str) -> Room:
+        """Set a room's manual mode (comfort / eco / off; cancels a boost); raises KeyError."""
+        if self.config.room(room_id) is None:
+            raise KeyError(room_id)
+        room, _created = self.config.save_room({"id": room_id, "mode": mode}, room_id)
+        rt = self.runtime(room_id)
+        rt.boost_until_ms = 0
+        if mode != "off":
+            rt.last_on_mode = mode
+        await self._async_config_changed()
+        return room
+
+    async def async_set_room_target(self, room_id: str, temperature: float) -> None:
+        """Set the target of the current preset (eco -> eco temperature, else comfort)."""
+        room = self.config.room(room_id)
+        if room is None:
+            raise KeyError(room_id)
+        key = (
+            "eco_temp" if room.mode == "eco" and not self.boost_active(room_id) else "comfort_temp"
+        )
+        self.config.save_room({"id": room_id, key: float(temperature)}, room_id)
+        await self._async_config_changed()
+
+    # ------------------------------------------------------------------ room entities / devices
+
+    @callback
+    def _add_room_entities(self, room: Room) -> None:
+        from .entities import room_entities  # noqa: PLC0415 - entities import this module
+
+        adders = self.entry.runtime_data.entity_adders
+        for platform in (Platform.CLIMATE, Platform.BINARY_SENSOR, Platform.SENSOR):
+            adder = adders.get(platform)
+            entities = room_entities(self, room, platform)
+            if adder is not None and entities:
+                adder(entities)
+
+    @callback
+    def _update_room_device(self, room: Room) -> None:
+        registry = dr.async_get(self.hass)
+        device = registry.async_get_device_by_identifier(
+            (DOMAIN, room_device_identifier(self.device_id, room.id)), self.entry.entry_id
+        )
+        if device is not None and device.name != room.name:
+            registry.async_update_device(device.id, name=room.name)
+
+    @callback
+    def _remove_room_entities(self, room_id: str) -> None:
+        entities = er.async_get(self.hass)
+        for platform, kind in ROOM_ENTITY_KINDS:
+            entity_id = entities.async_get_entity_id(
+                platform, DOMAIN, room_unique_id(self.device_id, room_id, kind)
+            )
+            if entity_id is not None:
+                entities.async_remove(entity_id)
+        devices = dr.async_get(self.hass)
+        device = devices.async_get_device_by_identifier(
+            (DOMAIN, room_device_identifier(self.device_id, room_id)), self.entry.entry_id
+        )
+        if device is not None:
+            devices.async_remove_device(device.id)
+
+    @callback
+    def _remove_orphan_devices(self) -> None:
+        """Remove room devices whose room no longer exists (e.g. a lost Store)."""
+        prefix = room_device_identifier(self.device_id, "")
+        known = {room_device_identifier(self.device_id, room.id) for room in self.config.rooms}
+        devices = dr.async_get(self.hass)
+        for device in dr.async_entries_for_config_entry(devices, self.entry.entry_id):
+            for domain, identifier in device.identifiers:
+                if domain == DOMAIN and identifier.startswith(prefix) and identifier not in known:
+                    self._remove_room_entities(identifier.removeprefix(prefix))
+                    break
+
+    # ------------------------------------------------------------------ area suggestions
+
+    def suggest_for_area(self, area_id: str) -> dict[str, Any]:
+        """TRVs, temperature sensors, window sensors and valve entities of an area."""
+        entities = er.async_get(self.hass)
+        devices = dr.async_get(self.hass)
+        own_devices = {
+            device.id for device in dr.async_entries_for_config_entry(devices, self.entry.entry_id)
+        }
+        trvs: list[str] = []
+        sensors: list[str] = []
+        windows: list[str] = []
+        trv_devices: set[str] = set()
+        candidates: list[tuple[er.RegistryEntry, State | None]] = []
+        for entry in entities.entities.values():
+            if entry.disabled_by is not None or entry.platform == DOMAIN:
+                continue
+            if entry.device_id in own_devices:
+                continue
+            area = entry.area_id
+            if area is None and entry.device_id is not None:
+                device = devices.async_get(entry.device_id)
+                area = device.area_id if device is not None else None
+            if area != area_id:
+                continue
+            candidates.append((entry, self.hass.states.get(entry.entity_id)))
+        for entry, _state in candidates:
+            if entry.domain == CLIMATE_DOMAIN:
+                trvs.append(entry.entity_id)
+                if entry.device_id is not None:
+                    trv_devices.add(entry.device_id)
+        for entry, state in candidates:
+            device_class = (
+                (state.attributes.get("device_class") if state is not None else None)
+                or entry.device_class
+                or entry.original_device_class
+            )
+            if entry.domain == "sensor" and device_class == "temperature":
+                if entry.device_id not in trv_devices:
+                    sensors.append(entry.entity_id)
+            elif entry.domain == "binary_sensor" and device_class in ("window", "door", "opening"):
+                windows.append(entry.entity_id)
+        valves = {
+            trv: valve for trv in sorted(trvs) if (valve := find_valve_entity(self.hass, trv))
+        }
+        return {
+            "trvs": sorted(trvs),
+            "temperature_sensors": sorted(sensors),
+            "window_sensors": sorted(windows),
+            "valve_entities": valves,
+        }

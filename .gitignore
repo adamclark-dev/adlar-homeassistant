@@ -21,3 +21,9 @@ dist/
 # Local
 .claude/settings.local.json
 /tmp/
+
+# Frontend (panel source in frontend/; built bundle is committed under custom_components/)
+frontend/node_modules/
+frontend/.vite/
+node_modules/.vite/
+*.tsbuildinfo

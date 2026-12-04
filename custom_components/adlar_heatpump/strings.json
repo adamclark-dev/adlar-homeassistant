@@ -568,6 +568,12 @@
       },
       "cheap_hours": {
         "name": "Cheap hours"
+      },
+      "hub_calling_for_heat": {
+        "name": "Calling for heat"
+      },
+      "hub_window_open": {
+        "name": "Window open"
       }
     },
     "climate": {
@@ -579,6 +585,23 @@
               "normal": "Normal",
               "boost": "Boost"
             }
+          }
+        }
+      },
+      "hub_room": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "comfort": "Comfort",
+              "eco": "Eco",
+              "boost": "Boost"
+            }
+          },
+          "effective_mode": {
+            "name": "Effective mode"
+          },
+          "boost_until": {
+            "name": "Boost until"
           }
         }
       }
@@ -1101,6 +1124,42 @@
       },
       "hot_water_heat_delivered": {
         "name": "Hot water heat delivered"
+      },
+      "hub_heat_demand": {
+        "name": "Heat demand"
+      },
+      "hub_demand_room": {
+        "name": "Demand room",
+        "state_attributes": {
+          "room_id": {
+            "name": "Room"
+          }
+        }
+      },
+      "hub_flow_adjustment": {
+        "name": "Flow adjustment",
+        "state_attributes": {
+          "reason": {
+            "name": "Reason",
+            "state": {
+              "hold": "Holding",
+              "disabled": "Hub off",
+              "off": "Flow control off",
+              "deficit": "Room deficit (adaptive control)",
+              "no_demand": "No demand",
+              "valve_open": "A valve is fully open",
+              "valves_throttled": "Valves throttling",
+              "min_run": "Minimum run time",
+              "min_off": "Minimum off time"
+            }
+          },
+          "next_step_at": {
+            "name": "Next step"
+          }
+        }
+      },
+      "hub_valve": {
+        "name": "Valve"
       }
     },
     "switch": {
@@ -1124,6 +1183,9 @@
       },
       "apply_adaptive_setpoint": {
         "name": "Apply adaptive setpoint"
+      },
+      "heating_hub": {
+        "name": "Heating hub"
       }
     },
     "water_heater": {

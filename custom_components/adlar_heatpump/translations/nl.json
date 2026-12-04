@@ -568,6 +568,12 @@
       },
       "cheap_hours": {
         "name": "Goedkope uren"
+      },
+      "hub_calling_for_heat": {
+        "name": "Vraagt om warmte"
+      },
+      "hub_window_open": {
+        "name": "Raam open"
       }
     },
     "climate": {
@@ -579,6 +585,23 @@
               "normal": "Normaal",
               "boost": "Boost"
             }
+          }
+        }
+      },
+      "hub_room": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "comfort": "Comfort",
+              "eco": "Eco",
+              "boost": "Boost"
+            }
+          },
+          "effective_mode": {
+            "name": "Effectieve modus"
+          },
+          "boost_until": {
+            "name": "Boost tot"
           }
         }
       }
@@ -1101,6 +1124,42 @@
       },
       "hot_water_heat_delivered": {
         "name": "Geleverde warmte warm water"
+      },
+      "hub_heat_demand": {
+        "name": "Warmtevraag"
+      },
+      "hub_demand_room": {
+        "name": "Kamer met de meeste vraag",
+        "state_attributes": {
+          "room_id": {
+            "name": "Kamer"
+          }
+        }
+      },
+      "hub_flow_adjustment": {
+        "name": "Aanvoercorrectie",
+        "state_attributes": {
+          "reason": {
+            "name": "Reden",
+            "state": {
+              "hold": "Vasthouden",
+              "disabled": "Hub uit",
+              "off": "Aanvoerregeling uit",
+              "deficit": "Kamertekort (adaptieve regeling)",
+              "no_demand": "Geen vraag",
+              "valve_open": "Een klep staat volledig open",
+              "valves_throttled": "Kleppen knijpen",
+              "min_run": "Minimale looptijd",
+              "min_off": "Minimale uittijd"
+            }
+          },
+          "next_step_at": {
+            "name": "Volgende stap"
+          }
+        }
+      },
+      "hub_valve": {
+        "name": "Klep"
       }
     },
     "switch": {
@@ -1124,6 +1183,9 @@
       },
       "apply_adaptive_setpoint": {
         "name": "Adaptief setpoint toepassen"
+      },
+      "heating_hub": {
+        "name": "Verwarmingshub"
       }
     },
     "water_heater": {

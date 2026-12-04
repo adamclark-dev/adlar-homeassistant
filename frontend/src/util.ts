@@ -1,0 +1,151 @@
+import { html, svg, type TemplateResult } from "lit";
+import { ifDefined } from "lit/directives/if-defined.js";
+import type { HomeAssistant, HubWarning, Timestamp } from "./types";
+
+export const fireEvent = (
+  node: EventTarget,
+  type: string,
+  detail: unknown = {},
+  options: { bubbles?: boolean; composed?: boolean } = {},
+): void => {
+  node.dispatchEvent(
+    new CustomEvent(type, {
+      detail,
+      bubbles: options.bubbles ?? true,
+      composed: options.composed ?? true,
+    }),
+  );
+};
+
+/** Navigate inside the HA frontend the same way HA's own navigate() does. */
+export const navigate = (path: string, replace = false): void => {
+  if (replace) history.replaceState(history.state, "", path);
+  else history.pushState(null, "", path);
+  fireEvent(window, "location-changed", { replace });
+};
+
+/** True when an HA frontend element is registered (lazy elements may be missing in a panel). */
+export const haDefined = (tag: string): boolean => customElements.get(tag) !== undefined;
+
+/** Accepts ISO strings or epoch seconds/milliseconds. */
+export const parseTime = (value: Timestamp | undefined): Date | null => {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value === "number") return new Date(value < 1e12 ? value * 1000 : value);
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
+export const locale = (hass: HomeAssistant): string =>
+  hass.locale?.language ?? hass.language ?? navigator.language;
+
+export const fmtNum = (
+  hass: HomeAssistant,
+  value: number | null | undefined,
+  digits = 1,
+  unit = "",
+): string => {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const n = new Intl.NumberFormat(locale(hass), {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value);
+  return unit ? `${n}${unit === "%" ? "" : " "}${unit}` : n;
+};
+
+export const tempUnit = (hass: HomeAssistant): string =>
+  hass.config.unit_system?.temperature ?? "°C";
+
+export const fmtTemp = (hass: HomeAssistant, value: number | null | undefined): string =>
+  fmtNum(hass, value, 1, tempUnit(hass));
+
+export const fmtSigned = (hass: HomeAssistant, value: number | null | undefined): string => {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const s = fmtNum(hass, Math.abs(value), 1, tempUnit(hass));
+  return value > 0 ? `+${s}` : value < 0 ? `−${s}` : s;
+};
+
+export const fmtCost = (hass: HomeAssistant, value: number | null | undefined): string => {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const currency = hass.config.currency;
+  try {
+    if (currency) {
+      return new Intl.NumberFormat(locale(hass), { style: "currency", currency }).format(value);
+    }
+  } catch {
+    // Unknown currency code: fall through to a plain number.
+  }
+  return fmtNum(hass, value, 2);
+};
+
+export const fmtTime = (hass: HomeAssistant, d: Date | null): string =>
+  d ? new Intl.DateTimeFormat(locale(hass), { timeStyle: "short" }).format(d) : "—";
+
+export const entityName = (hass: HomeAssistant, entityId: string): string =>
+  hass.states[entityId]?.attributes.friendly_name ?? entityId;
+
+export const areaName = (hass: HomeAssistant, areaId: string | null): string =>
+  (areaId && hass.areas?.[areaId]?.name) || areaId || "";
+
+/** Area of an entity: its own registry area, else its device's area. */
+export const entityArea = (hass: HomeAssistant, entityId: string): string | null => {
+  const ent = hass.entities?.[entityId];
+  if (!ent) return null;
+  if (ent.area_id) return ent.area_id;
+  return (ent.device_id && hass.devices?.[ent.device_id]?.area_id) || null;
+};
+
+const WARNING_TEXT: Record<string, string> = {
+  trv_unavailable: "A radiator valve is unavailable",
+  sensor_stale: "A temperature sensor has not reported recently",
+  sensor_unavailable: "A temperature sensor is unavailable",
+  conflict: "A radiator valve is also controlled by another integration (RoomMind / Better Thermostat)",
+  no_valve: "No valve position is known for a radiator valve; demand uses the room deficit only",
+  heat_pump_unavailable: "The heat pump is unavailable",
+  dhw_only: "The heat pump is in a hot-water-only mode; space heating is not possible",
+  no_rooms: "No rooms configured yet",
+  no_temperature: "No temperature is known for this room (sensor and radiator valves unavailable)",
+  adaptive_control_off:
+    "Adaptive control is off or does not apply its setpoint; the flow adjustment is shown but not applied",
+  heat_pump_cooling: "The heat pump is cooling; the hub does not switch it",
+  heat_pump_off:
+    "A room calls for heat but the heat pump was switched off outside the hub; switch it on to heat",
+};
+
+export const warningText = (hass: HomeAssistant, w: HubWarning, roomName?: string): string => {
+  const base = WARNING_TEXT[w.key] ?? w.key.replaceAll("_", " ");
+  const parts: string[] = [];
+  if (roomName) parts.push(roomName);
+  if (w.entity_id) parts.push(entityName(hass, w.entity_id));
+  return parts.length ? `${base}: ${parts.join(" · ")}` : base;
+};
+
+const REASON_TEXT: Record<string, string> = {
+  valve_open: "A valve is fully open and its room is still below target",
+  valves_throttled: "All calling valves are throttling",
+  no_demand: "No room is calling for heat",
+  hold: "Holding",
+  min_run: "Waiting for minimum run time",
+  min_off: "Waiting for minimum off time",
+  deficit: "Following the weighted room deficit",
+  disabled: "Hub disabled",
+  off: "Flow control off",
+};
+
+export const reasonText = (reason: string | null | undefined): string =>
+  reason ? (REASON_TEXT[reason] ?? reason.replaceAll("_", " ")) : "—";
+
+/** Inline SVG icon from an @mdi/js path; decorative unless a label is given. */
+export const icon = (path: string, label?: string): TemplateResult =>
+  html`<svg
+    class="icon"
+    viewBox="0 0 24 24"
+    aria-hidden=${label ? "false" : "true"}
+    role=${ifDefined(label ? "img" : undefined)}
+    aria-label=${ifDefined(label)}
+    focusable="false"
+  >
+    ${svg`<path d=${path}></path>`}
+  </svg>`;
+
+let uid = 0;
+export const nextId = (prefix: string): string => `${prefix}-${++uid}`;

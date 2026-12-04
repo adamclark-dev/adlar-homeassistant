@@ -64,7 +64,7 @@ async def async_setup_entry(
     disinfection = profile.find("disinfection_state")
     if disinfection is not None and coordinator.has_dp(disinfection.dp):
         entities.append(AdlarLastDisinfectionSensor(coordinator))
-    async_add_entities([*entities, *extra_entities(entry, Platform.SENSOR)])
+    async_add_entities([*entities, *extra_entities(entry, Platform.SENSOR, async_add_entities)])
 
 
 class AdlarDpsSensor(AdlarDpsEntity, SensorEntity):

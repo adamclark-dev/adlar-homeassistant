@@ -53,7 +53,7 @@ async def async_setup_entry(
     entities: list[Any] = []
     if (climate := coordinator.profile.climate) is not None:
         entities.append(AdlarClimate(coordinator, climate))
-    async_add_entities([*entities, *extra_entities(entry, Platform.CLIMATE)])
+    async_add_entities([*entities, *extra_entities(entry, Platform.CLIMATE, async_add_entities)])
 
 
 class AdlarClimate(AdlarEntity, ClimateEntity):

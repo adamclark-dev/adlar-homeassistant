@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import EntityCategory, Platform
 from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import AdlarCoordinator
@@ -82,8 +83,17 @@ def select_options(coordinator: AdlarCoordinator, defn: DpsDef) -> list[str]:
     return [key for key in keys if not ((comp := components.get(key)) and comp.dhw)]
 
 
-def extra_entities(entry: AdlarConfigEntry, platform: Platform) -> list[Entity]:
-    """Entities contributed by registered providers (e.g. smart features)."""
+def extra_entities(
+    entry: AdlarConfigEntry,
+    platform: Platform,
+    async_add_entities: AddConfigEntryEntitiesCallback | None = None,
+) -> list[Entity]:
+    """Entities contributed by registered providers (e.g. smart features).
+
+    ``async_add_entities`` is remembered for entities added later (heating hub rooms).
+    """
+    if async_add_entities is not None:
+        entry.runtime_data.entity_adders[platform] = async_add_entities
     entities: list[Entity] = []
     for provider in entry.runtime_data.entity_providers.get(platform, []):
         entities.extend(provider(entry))

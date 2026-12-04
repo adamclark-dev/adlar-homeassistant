@@ -13,6 +13,7 @@ from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
@@ -30,6 +31,7 @@ from .const import (
 )
 from .coordinator import AdlarCoordinator
 from .discovery import DeviceRediscovery, async_find_device_ip, async_store_host
+from .hub import async_remove_hub_store, async_setup_hub
 from .problems import ProblemMonitor
 from .profiles import Profile, get_profile
 from .sensor import HOT_WATER
@@ -54,6 +56,9 @@ class AdlarRuntimeData:
     ``smart`` is the smart-features manager (``smart.manager.SmartManager``) or None.
     ``problems`` raises the repair issues and fault events (``problems.ProblemMonitor``).
     ``rediscovery`` follows the device to a new IP address (``discovery.DeviceRediscovery``).
+    ``hub`` is the heating hub (``hub.manager.HubManager``, Aurora) or None.
+    ``entity_adders`` are the platforms' ``async_add_entities`` (entities added later, e.g.
+    heating hub rooms), remembered by :func:`.entity.extra_entities`.
     """
 
     coordinator: AdlarCoordinator
@@ -63,6 +68,8 @@ class AdlarRuntimeData:
     smart: Any = None
     problems: ProblemMonitor | None = None
     rediscovery: DeviceRediscovery | None = None
+    hub: Any = None
+    entity_adders: dict[Platform, AddConfigEntryEntitiesCallback] = field(default_factory=dict)
 
     @callback
     def register_entity_provider(self, platform: Platform, provider: EntityProvider) -> None:
@@ -75,9 +82,11 @@ type AdlarConfigEntry = ConfigEntry[AdlarRuntimeData]
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the integration (integration-wide actions are registered here)."""
+    from .hub.websocket import async_register_websocket_commands  # noqa: PLC0415
     from .smart.services import async_register_services  # noqa: PLC0415 - keeps import light
 
     async_register_services(hass)
+    async_register_websocket_commands(hass)
     return True
 
 
@@ -127,9 +136,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: AdlarConfigEntry) -> boo
         _async_remove_dhw_entities(hass, entry, coordinator)
 
     try:
-        # smart features register their entity providers before the platforms are set up
+        # smart features and the heating hub register their entity providers before the
+        # platforms are set up; the hub feeds the smart manager's adaptive control
         await async_setup_smart(hass, entry)
+        await async_setup_hub(hass, entry)
     except Exception:
+        if entry.runtime_data.hub is not None:
+            await entry.runtime_data.hub.async_stop()
+        if entry.runtime_data.smart is not None:
+            await entry.runtime_data.smart.async_stop()
         await coordinator.async_stop()
         raise
 
@@ -195,6 +210,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: AdlarConfigEntry) -> bo
     """Unload a config entry and close the device connection."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        if entry.runtime_data.hub is not None:
+            await entry.runtime_data.hub.async_stop()
         if entry.runtime_data.smart is not None:
             await entry.runtime_data.smart.async_stop()
         await entry.runtime_data.coordinator.async_stop()
@@ -206,3 +223,4 @@ async def async_remove_entry(hass: HomeAssistant, entry: AdlarConfigEntry) -> No
     store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.energy")
     await store.async_remove()
     await async_remove_smart_store(hass, entry.entry_id)
+    await async_remove_hub_store(hass, entry.entry_id)

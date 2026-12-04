@@ -30,7 +30,7 @@ async def async_setup_entry(
                 AdlarDpsSwitch(coordinator, defn)
                 for defn in dps_definitions(coordinator, Platform.SWITCH)
             ),
-            *extra_entities(entry, Platform.SWITCH),
+            *extra_entities(entry, Platform.SWITCH, async_add_entities),
         ]
     )
 

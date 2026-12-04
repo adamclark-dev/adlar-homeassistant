@@ -337,3 +337,30 @@ def test_start_and_stop() -> None:
     stopped = ctl.stop()
     assert ctl.state.coast_active is False
     assert stopped.events[0].tokens["status"] == "disabled"
+
+
+def test_hub_offset_classic_adds_only_its_change() -> None:
+    """Classic: the heating hub offset reaches the accumulator once, not every cycle."""
+    ctl = make(adjustments=[0])
+    ctl.run_cycle(inputs(hub_offset=1.0), NOW)
+    assert ctl.state.accumulated_adjustment == pytest.approx(1.0)
+    assert ctl.state.last_recommended_temp == 36
+    # the recommendation was applied: settled, and the unchanged offset adds nothing
+    ctl.run_cycle(inputs(current_setpoint=36, hub_offset=1.0), NOW + CYCLE)
+    assert ctl.state.accumulated_adjustment == pytest.approx(0.0)
+    # hub releases its offset: one step back
+    ctl.run_cycle(inputs(current_setpoint=36, hub_offset=0.0), NOW + 2 * CYCLE)
+    assert ctl.state.accumulated_adjustment == pytest.approx(-1.0)
+    assert ctl.state.last_recommended_temp == 35
+
+
+def test_hub_offset_positional_is_absolute_and_persisted() -> None:
+    settings = {"adaptive_control_mode": "positional_radiator", "adaptive_curve_at_minus15": 200}
+    plain = make(settings)
+    with_hub = make(settings)
+    base = plain.run_cycle(inputs(indoor_temp=19.5), NOW).recommended_setpoint
+    result = with_hub.run_cycle(inputs(indoor_temp=19.5, hub_offset=2.0), NOW)
+    assert base is not None and result.recommended_setpoint == base + 2
+    restored = make(settings)
+    restored.restore(with_hub.to_dict(), now_ms=NOW)
+    assert restored.state.last_hub_offset == 2.0

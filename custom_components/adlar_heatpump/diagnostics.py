@@ -60,6 +60,7 @@ async def async_get_config_entry_diagnostics(
         "smart": async_redact_data(runtime.smart.diagnostics(), SMART_REDACT)
         if runtime.smart is not None
         else None,
+        "hub": runtime.hub.diagnostics() if runtime.hub is not None else None,
     }
 
 

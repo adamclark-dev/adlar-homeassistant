@@ -25,11 +25,20 @@ Feature gating (``groups``):
 * DHW profiles with a tank temperature, compressor state and compressor / heater interval
   energy (Fjord): the hot water COP estimate per heating cycle
   (:mod:`..core.energy.hot_water_cop`), stored in the state Store.
+
+Heating hub input (Aurora, :mod:`..hub`): while the hub controls the flow temperature it
+calls :meth:`SmartManager.set_hub_input`. The hub's weighted room temperature and target then
+replace the indoor temperature source and the desired indoor temperature for adaptive control
+(and for the building model / insights that read them), and its valve-led flow adjustment is
+an additive input of the adaptive cycle (``CycleInputs.hub_offset``). The hub never writes the
+setpoint itself: the adaptive cycle stays the only setpoint writer (``apply_setpoint`` on).
+``set_hub_input(None)`` restores the configured indoor source and the desired-indoor number.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Coroutine, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import json
 import logging
@@ -157,6 +166,16 @@ _LOGGER = logging.getLogger(__name__)
 
 DESIRED_INDOOR_DEFAULT = 21.0
 
+
+@dataclass(slots=True, frozen=True)
+class HubInput:
+    """What the heating hub feeds into adaptive control (see the module docstring)."""
+
+    indoor_temperature: float
+    desired_indoor: float
+    flow_offset: float
+
+
 # Homey capability id -> HA entity key for capability writes returned by the adaptive cycle
 CAPABILITY_TO_KEY: dict[str, str] = {
     "adlar_simulated_target": "adaptive_simulated_target",
@@ -245,6 +264,7 @@ class SmartManager:
         self.indoor_changed_at: float = 0
         self.desired_indoor: float = DESIRED_INDOOR_DEFAULT
         self.apply_setpoint = False
+        self.hub_input: HubInput | None = None
         self.adaptive_started = False
         self.cop_diagnostic: COPDiagnostic | None = None
         self.last_report: dict[str, Any] | None = None
@@ -723,7 +743,12 @@ class SmartManager:
         return entry.value
 
     def indoor_temperature(self) -> float | None:
-        """External indoor temperature (no TTL, like the Homey capability)."""
+        """Indoor temperature: the heating hub's when it feeds one, else the external source.
+
+        The external value has no TTL, like the Homey capability.
+        """
+        if self.hub_input is not None:
+            return self.hub_input.indoor_temperature
         entry = self.external.get(SOURCE_INDOOR)
         if entry is None or not INDOOR_MIN <= entry.value <= INDOOR_MAX:
             return None
@@ -737,6 +762,32 @@ class SmartManager:
             self.indoor_changed_at = now_ms
             return "fresh"
         return classify_indoor_staleness(now_ms - self.indoor_changed_at)
+
+    @property
+    def effective_desired_indoor(self) -> float:
+        """Desired indoor temperature: the heating hub's weighted target, else the number."""
+        if self.hub_input is not None:
+            return self.hub_input.desired_indoor
+        return self.desired_indoor
+
+    @property
+    def applies_setpoint(self) -> bool:
+        """Adaptive control runs and writes its recommendation to the setpoint."""
+        return self.adaptive_enabled and self.apply_setpoint
+
+    @callback
+    def set_hub_input(self, hub_input: HubInput | None) -> None:
+        """Heating hub input for adaptive control (None = use the configured sources)."""
+        if hub_input == self.hub_input:
+            return
+        previous_indoor = self.indoor_temperature()
+        self.hub_input = hub_input
+        indoor = self.indoor_temperature()
+        if indoor is not None and not same_indoor_reading(previous_indoor, indoor):
+            self.indoor_changed_at = _now_ms()
+        self.values["indoor_temperature"] = indoor
+        if self._started:
+            self._notify()
 
     def outdoor_with_fallback(self, now_ms: float) -> float | None:
         """Fresh external outdoor temperature, else the heat pump's ambient sensor (DPS 26)."""
@@ -771,9 +822,10 @@ class SmartManager:
                 previous.value if previous else None, value
             )
             self.external[kind] = SourceValue(value, received)
-            if changed:
-                self.indoor_changed_at = received
-            self.values["indoor_temperature"] = value
+            if self.hub_input is None:
+                if changed:
+                    self.indoor_changed_at = received
+                self.values["indoor_temperature"] = value
         elif kind == SOURCE_POWER:
             self.external[kind] = SourceValue(value, received)
             if fresh:
@@ -1389,7 +1441,7 @@ class SmartManager:
             thermal = calculate_thermal_adjustment(
                 self.sampler.learner.get_model(),
                 indoor,
-                self.desired_indoor,
+                self.effective_desired_indoor,
                 radiation,
                 now,
                 self.tz,
@@ -1398,7 +1450,7 @@ class SmartManager:
         return CycleInputs(
             indoor_temp=indoor,
             current_setpoint=_num(get("target_temperature")),
-            desired_indoor=self.desired_indoor,
+            desired_indoor=self.effective_desired_indoor,
             outdoor_temp=outdoor,
             outlet_temp=_num(get("outlet_temperature")),
             indoor_staleness=self.indoor_staleness(now_ms),
@@ -1415,6 +1467,7 @@ class SmartManager:
             else None,
             forecast_advice=advice,  # type: ignore[arg-type]
             forecast_cop_correction_pct=correction,
+            hub_offset=self.hub_input.flow_offset if self.hub_input is not None else 0.0,
         )
 
     async def _async_adaptive_cycle(self, _now: datetime | None = None) -> None:
@@ -1535,7 +1588,7 @@ class SmartManager:
             language="nl" if (self.hass.config.language or "").startswith("nl") else "en",
             has_dynamic_pricing=self.controller.has_dynamic_pricing() if self.controller else False,
             indoor_temp=indoor,
-            target_indoor_temp=self.desired_indoor,
+            target_indoor_temp=self.effective_desired_indoor,
         )
 
     @callback
@@ -1912,6 +1965,13 @@ class SmartManager:
             "adaptive_started": self.adaptive_started,
             "apply_setpoint": self.apply_setpoint,
             "desired_indoor": self.desired_indoor,
+            "hub_input": {
+                "indoor_temperature": self.hub_input.indoor_temperature,
+                "desired_indoor": self.hub_input.desired_indoor,
+                "flow_offset": self.hub_input.flow_offset,
+            }
+            if self.hub_input is not None
+            else None,
             "sources": dict.fromkeys(self.sources.entities, "configured"),
             "external": {
                 kind: {"value": v.value, "age_s": round((now_ms - v.timestamp) / 1000)}

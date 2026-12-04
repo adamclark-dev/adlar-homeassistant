@@ -4,6 +4,25 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-04
+
+### Added
+
+- Aurora: **heating hub** with a *Heating* sidebar panel. Define rooms with TRVs, an optional
+  room temperature sensor, window sensors and comfort / eco temperatures; the hub sets the TRVs
+  (with TRV temperature compensation), pauses them while a window is open, supports a timed
+  boost, computes each room's call for heat, the house heat demand and the demand room, and
+  switches space heating off and on (minimum run and off times, hot water kept).
+- Valve-led flow control: with Zigbee TRVs that report their valve opening, the hub raises the
+  flow temperature when a valve is fully open and its room is still cold and lowers it when all
+  valves throttle. It feeds adaptive control as an input (weighted room temperature and target,
+  plus the flow adjustment) instead of writing the setpoint itself.
+- Entities: per room a climate entity (presets comfort / eco / boost), *Calling for heat*,
+  *Window open* and *Valve*; on the heat pump *Heating hub* switch, *Heat demand*, *Demand room*
+  and *Flow adjustment*. Events `hub_heat_off` / `hub_heat_on`.
+- Websocket API `adlar_heatpump/hub/...` used by the panel; diagnostics include the hub
+  configuration and status.
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

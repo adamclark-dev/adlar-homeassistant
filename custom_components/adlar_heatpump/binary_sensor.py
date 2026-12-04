@@ -35,7 +35,7 @@ async def async_setup_entry(
                 AdlarDpsBinarySensor(coordinator, defn)
                 for defn in dps_definitions(coordinator, Platform.BINARY_SENSOR)
             ),
-            *extra_entities(entry, Platform.BINARY_SENSOR),
+            *extra_entities(entry, Platform.BINARY_SENSOR, async_add_entities),
         ]
     )
 

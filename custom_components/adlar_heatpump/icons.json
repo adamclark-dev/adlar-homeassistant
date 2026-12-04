@@ -45,6 +45,18 @@
         "state": {
           "on": "mdi:cash-clock"
         }
+      },
+      "hub_calling_for_heat": {
+        "default": "mdi:radiator-off",
+        "state": {
+          "on": "mdi:radiator"
+        }
+      },
+      "hub_window_open": {
+        "default": "mdi:window-closed-variant",
+        "state": {
+          "on": "mdi:window-open-variant"
+        }
       }
     },
     "climate": {
@@ -53,6 +65,18 @@
           "preset_mode": {
             "default": "mdi:heat-pump",
             "state": {
+              "eco": "mdi:leaf",
+              "boost": "mdi:rocket-launch"
+            }
+          }
+        }
+      },
+      "hub_room": {
+        "state_attributes": {
+          "preset_mode": {
+            "default": "mdi:thermostat",
+            "state": {
+              "comfort": "mdi:sofa",
               "eco": "mdi:leaf",
               "boost": "mdi:rocket-launch"
             }
@@ -328,6 +352,18 @@
       },
       "hot_water_heat_delivered": {
         "default": "mdi:water-boiler"
+      },
+      "hub_heat_demand": {
+        "default": "mdi:fire"
+      },
+      "hub_demand_room": {
+        "default": "mdi:home-alert-outline"
+      },
+      "hub_flow_adjustment": {
+        "default": "mdi:thermometer-chevron-up"
+      },
+      "hub_valve": {
+        "default": "mdi:valve"
       }
     },
     "switch": {
@@ -357,6 +393,12 @@
       },
       "apply_adaptive_setpoint": {
         "default": "mdi:thermometer-auto"
+      },
+      "heating_hub": {
+        "default": "mdi:home-thermometer-outline",
+        "state": {
+          "on": "mdi:home-thermometer"
+        }
       }
     },
     "water_heater": {
