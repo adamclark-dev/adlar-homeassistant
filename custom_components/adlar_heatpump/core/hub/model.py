@@ -11,11 +11,17 @@ presence / away / holiday / override settings and the house holiday mode.
 0.8.0: pre-heat (``preheat_enabled``, ``max_preheat_min``) and price-aware heating
 (``price_aware``, ``price_preheat_c``, ``price_setback_c``) settings; Store v3 keeps each room's
 learned heat-up samples and pre-heat accuracy log in the room runtime.
+
+0.9.0: rooms from Home Assistant areas (:mod:`.areas`): ``Room.follow_area`` (devices come from
+the area and are re-synced), ``Room.auto_created`` (informational), ``Room.area_name`` (the area
+name seen at the last sync: the room follows an area rename only while its name still equals
+it), ``HubSettings.auto_rooms`` and ``HubConfig.excluded_areas`` (areas marked "Don't manage").
+Store v4 marks existing rooms ``follow_area: false``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, tzinfo
 import math
@@ -37,6 +43,12 @@ ROOM_TEMP_MAX: Final = 30.0
 
 _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
 
+
+def valid_entity_id(value: str) -> bool:
+    """Return whether ``value`` is an entity id the room validation accepts."""
+    return bool(_ENTITY_ID.match(value))
+
+
 # setting -> (type, min, max)
 SETTING_RANGES: Final[dict[str, tuple[type, float, float]]] = {
     "valve_target_pct": (int, 30, 100),
@@ -55,7 +67,7 @@ SETTING_RANGES: Final[dict[str, tuple[type, float, float]]] = {
     "price_preheat_c": (float, 0.0, 1.0),
     "price_setback_c": (float, 0.0, 5.0),
 }
-BOOL_SETTINGS: Final = ("preheat_enabled", "price_aware")
+BOOL_SETTINGS: Final = ("preheat_enabled", "price_aware", "auto_rooms")
 
 
 def _number(name: str, value: Any, kind: type, lo: float, hi: float) -> float | int:
@@ -115,6 +127,7 @@ class HubSettings:
     price_aware: bool = False
     price_preheat_c: float = 0.5
     price_setback_c: float = 1.0
+    auto_rooms: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         """JSON form."""
@@ -184,6 +197,9 @@ class Room:
     trv_compensation: bool = True
     schedule: Schedule = field(default_factory=Schedule)
     use_presence: bool = True
+    follow_area: bool = False
+    auto_created: bool = False
+    area_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """JSON form."""
@@ -202,6 +218,9 @@ class Room:
             "trv_compensation": self.trv_compensation,
             "schedule": self.schedule.to_dict(),
             "use_presence": self.use_presence,
+            "follow_area": self.follow_area,
+            "auto_created": self.auto_created,
+            "area_name": self.area_name,
         }
 
     @classmethod
@@ -259,6 +278,17 @@ class Room:
         use_presence = values.get("use_presence", True)
         if not isinstance(use_presence, bool):
             raise HubValidationError("use_presence", "must be true or false")
+        follow_area = values.get("follow_area", False)
+        if not isinstance(follow_area, bool):
+            raise HubValidationError("follow_area", "must be true or false")
+        if follow_area and area_id is None:
+            raise HubValidationError("follow_area", "needs an area")
+        auto_created = values.get("auto_created", False)
+        if not isinstance(auto_created, bool):
+            raise HubValidationError("auto_created", "must be true or false")
+        area_name = values.get("area_name")
+        if area_name is not None and not isinstance(area_name, str):
+            raise HubValidationError("area_name", "must be text or null")
 
         return cls(
             id=room_id,
@@ -275,16 +305,21 @@ class Room:
             trv_compensation=compensation,
             schedule=schedule,
             use_presence=use_presence,
+            follow_area=follow_area,
+            auto_created=auto_created,
+            area_name=area_name,
         )
 
 
 def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
-    """Migrate the hub Store data to the current version (3).
+    """Migrate the hub Store data to the current version (4).
 
     v1 -> v2 (0.7.0): rooms keep their manual mode and get an empty schedule and
     ``use_presence``; the house gets a disabled holiday; room runtime has no overrides.
     v2 -> v3 (0.8.0): every room runtime starts with no learned samples and an empty pre-heat
     accuracy log (new settings take their defaults when the configuration is loaded).
+    v3 -> v4 (0.9.0): existing rooms keep their hand-picked devices (``follow_area: false``,
+    ``auto_created: false``); ``auto_rooms`` and ``excluded_areas`` take their defaults.
     """
     result: dict[str, Any] = dict(data) if isinstance(data, Mapping) else {}
     if old_version < 2:
@@ -309,6 +344,17 @@ def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
                 runtime.setdefault("accuracy", [])
                 migrated[str(room_id)] = runtime
         result["rooms"] = migrated
+    if old_version < 4:
+        config = dict(result.get("config") or {})
+        rooms = []
+        for raw in config.get("rooms") or []:
+            if isinstance(raw, Mapping):
+                room = dict(raw)
+                room.setdefault("follow_area", False)
+                room.setdefault("auto_created", False)
+                rooms.append(room)
+        config["rooms"] = rooms
+        result["config"] = config
     return result
 
 
@@ -377,6 +423,7 @@ class HubConfig:
     rooms: list[Room] = field(default_factory=list)
     settings: HubSettings = field(default_factory=HubSettings)
     holiday: Holiday = field(default_factory=Holiday)
+    excluded_areas: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """JSON form (the websocket ``HubConfig``)."""
@@ -385,6 +432,7 @@ class HubConfig:
             "rooms": [room.to_dict() for room in self.rooms],
             "settings": self.settings.to_dict(),
             "holiday": self.holiday.to_dict(),
+            "excluded_areas": list(self.excluded_areas),
         }
 
     @classmethod
@@ -396,6 +444,11 @@ class HubConfig:
         config.enabled = data.get("enabled", True) is not False
         config.settings = HubSettings.from_dict(data.get("settings"))
         config.holiday = Holiday.from_dict(data.get("holiday"))
+        excluded = data.get("excluded_areas")
+        if isinstance(excluded, list):
+            for area_id in excluded:
+                if isinstance(area_id, str) and area_id and area_id not in config.excluded_areas:
+                    config.excluded_areas.append(area_id)
         for raw in data.get("rooms") or []:
             if not isinstance(raw, Mapping) or not isinstance(raw.get("id"), str):
                 continue
@@ -420,10 +473,17 @@ class HubConfig:
                     "trvs", f"{', '.join(sorted(shared))} already belongs to {other.name}"
                 )
 
-    def save_room(self, data: Mapping[str, Any], new_id: str) -> tuple[Room, bool]:
+    def save_room(
+        self,
+        data: Mapping[str, Any],
+        new_id: str,
+        transform: Callable[[Room], Room] | None = None,
+    ) -> tuple[Room, bool]:
         """Create (no / empty ``id``) or update a room; returns (room, created).
 
-        Raises ``KeyError`` for an unknown id and ``HubValidationError`` for bad input.
+        ``transform`` adjusts the parsed room before it is checked and stored (a room that
+        follows its area takes its devices from it). Raises ``KeyError`` for an unknown id and
+        ``HubValidationError`` for bad input.
         """
         room_id = data.get("id")
         existing: Room | None = None
@@ -433,6 +493,8 @@ class HubConfig:
         elif len(self.rooms) >= MAX_ROOMS:
             raise HubValidationError("rooms", f"at most {MAX_ROOMS} rooms")
         room = Room.parse(data, existing.id if existing else new_id, existing)
+        if transform is not None:
+            room = transform(room)
         self._check_unique_trvs(room)
         if existing is None:
             self.rooms.append(room)

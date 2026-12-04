@@ -132,6 +132,8 @@ const WARNING_TEXT: Record<string, string> = {
   heat_pump_unavailable: "The heat pump is unavailable",
   dhw_only: "The heat pump is in a hot-water-only mode; space heating is not possible",
   no_rooms: "No rooms configured yet",
+  too_many_rooms:
+    "There are more areas with radiator valves than the hub can hold (50 rooms); some areas have no room",
   no_temperature: "No temperature is known for this room (sensor and radiator valves unavailable)",
   adaptive_control_off:
     "Adaptive control is off or does not apply its setpoint; the flow adjustment is shown but not applied",

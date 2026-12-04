@@ -293,8 +293,9 @@ your router (DHCP reservation) is still recommended.
 
 ## Heating hub (Aurora)
 
-The **Heating** sidebar panel turns the Aurora into a room-by-room heating system. You define
-rooms; each room has thermostatic radiator valves (TRVs, any `climate` entity), optionally its
+The **Heating** sidebar panel turns the Aurora into a room-by-room heating system. Rooms come
+from your Home Assistant areas automatically (see *Rooms from areas*), or you add them by hand;
+each room has thermostatic radiator valves (TRVs, any `climate` entity), optionally its
 own temperature sensor and window sensors, a comfort and an eco temperature and a mode
 (auto = follow the week schedule, comfort, eco or off, plus a temporary boost). The hub then
 
@@ -318,6 +319,39 @@ mode, the next schedule change, when an override ends and whether pre-heat runs
 a *Heating hub* switch (master switch), a *Holiday mode* switch, *Heat demand*, *Demand room*
 and *Flow adjustment* sensors and, with presence entities set, a *Someone home* binary sensor.
 Events: `hub_heat_off` and `hub_heat_on` when the hub switches space heating.
+
+**Rooms from areas.** With *Create rooms from areas automatically* on (the default, in the
+panel's settings), every Home Assistant area that contains a radiator valve becomes a room, named
+after the area, with comfort mode at 21 °C / eco 18 °C. Its devices come from the area: the
+area's TRVs (`climate` entities, by their own area or their device's area), its first
+temperature sensor that is not part of a TRV, its window / door sensors and each TRV's valve
+position entity. Such a room *follows its area* (badge **From area**): when you move devices
+into or out of the area, rename it or delete it, the hub follows within about 10 seconds (or
+press **Sync now**): new TRVs and sensors are added, removed ones dropped, the room is renamed
+with the area unless you renamed the room yourself, and the room is removed when the area is
+deleted or has no TRVs left. Temperatures, mode, schedule, weight, presence and learning are
+never touched by the sync.
+
+- *Put devices in areas*: in Home Assistant, give each TRV (or its device) and the room's
+  temperature and window sensors the room's area. TRVs of RoomMind or Better Thermostat, and TRVs
+  already used by another room, are never added.
+- *Follow area* (room editor): switch it off to pick the room's devices by hand; editing a device
+  in the editor switches it off too. Switch it on again to use the area's devices. Rooms created
+  before 0.9.0 keep their hand-picked devices (*Follow area* off), and an area that already has a
+  room linked to it gets no second room.
+- *Don't manage*: deleting a room that is linked to an area marks the area *Don't manage*, so no
+  room is created for it again. The *Areas* list in the settings shows every area with TRVs, its
+  room, and **Don't manage** / **Manage again** buttons.
+- Switching *Create rooms from areas automatically* off stops the sync; existing rooms stay as
+  they are. The hub holds at most 50 rooms; further areas are skipped with a warning.
+
+**Hot water (Fjord).** When a Fjord is set up next to the Aurora, the panel shows it as a
+*Hot water* card on the overview: tank temperature and setpoint, on/off and work mode, whether
+the compressor, electric heater or defrost runs, a *Compressor protection* chip (with the last
+fault code) when the compressor stopped to protect itself, power, energy and cost today and the
+hot water COP (last cycle, 7 days), with a link to its device page. The Insights screen adds its
+tank temperature against the setpoint and its daily energy and cost. The hub only shows the
+Fjord; it never controls it (use its own water heater entity for that).
 
 **Schedules.** A room in *auto* mode follows its week schedule: up to six comfort periods per
 day (`HH:MM`–`HH:MM`, `24:00` allowed as end); outside them the room uses its eco temperature.
@@ -395,10 +429,10 @@ recorder keeps history (10 days by default).
 
 **Setup**
 
-1. Open **Heating** in the sidebar and choose **Add room**. Pick the area: its TRVs,
-   temperature sensors and window sensors are suggested.
-2. Check the TRVs, the temperature sensor and window sensors, and set the comfort and eco
-   temperatures. Add every room the heat pump heats: the hub switches space heating off when
+1. Put every TRV, and each room's temperature and window sensors, in the room's Home Assistant
+   area. Open **Heating** in the sidebar: a room appears for every area with a TRV. (Or choose
+   **Add room**, pick the area and check the suggested TRVs and sensors.)
+2. Check each room's devices and set its comfort and eco temperatures and schedule. Add every room the heat pump heats: the hub switches space heating off when
    none of its rooms needs heat.
 3. To let the hub drive the flow temperature, turn on **Adaptive control** and **Apply adaptive
    setpoint** (see below). Without them the hub still controls the TRVs and switches space

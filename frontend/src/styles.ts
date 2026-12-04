@@ -62,6 +62,18 @@ export const sharedStyles = css`
     color: var(--_fg2);
   }
 
+  /** Small label, e.g. "From area" on rooms that follow their Home Assistant area. */
+  .badge {
+    display: inline-block;
+    font-size: 0.75rem;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--_divider);
+    color: var(--_fg2);
+    white-space: nowrap;
+  }
+
   .visually-hidden {
     position: absolute;
     clip-path: inset(50%);

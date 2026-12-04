@@ -10,6 +10,11 @@ reloaded, Home Assistant stopping) the subscription is closed: an event
 
 0.8.0: ``room/insights`` (``{learning, accuracy}`` of a room) and ``learning/reset`` (admin;
 one room or, without ``room_id``, every room).
+
+0.9.0: ``areas/sync`` (admin; sync the rooms with the Home Assistant areas now, error
+``auto_rooms_disabled`` while *auto rooms* is off) and ``areas/exclude`` (admin; mark an area
+*Don't manage*, deleting its area-following room, or manage it again). ``room/save`` accepts
+``follow_area`` (the room's devices then come from its area).
 """
 
 from __future__ import annotations
@@ -359,6 +364,53 @@ def ws_area_suggest(
 
 
 @websocket_api.websocket_command(
+    {probatio.Required("type"): f"{PREFIX}/areas/sync", probatio.Required("entry_id"): str}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_areas_sync(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Create / update / remove the area rooms now."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    if not hub.settings.auto_rooms:
+        connection.send_error(
+            msg["id"], "auto_rooms_disabled", "Creating rooms from areas is switched off"
+        )
+        return
+    result = await hub.async_sync_areas()
+    connection.send_result(
+        msg["id"],
+        {
+            "config": hub.config.to_dict(),
+            "created": list(result.created) if result is not None else [],
+            "removed": list(result.removed) if result is not None else [],
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/areas/exclude",
+        probatio.Required("entry_id"): str,
+        probatio.Required("area_id"): probatio.All(str, probatio.Length(min=1)),
+        probatio.Required("excluded"): bool,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_areas_exclude(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Mark an area *Don't manage* (``excluded`` true) or manage it again."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    await hub.async_set_area_excluded(msg["area_id"], msg["excluded"])
+    connection.send_result(msg["id"], {"config": hub.config.to_dict()})
+
+
+@websocket_api.websocket_command(
     {probatio.Required("type"): f"{PREFIX}/subscribe", probatio.Required("entry_id"): str}
 )
 @callback
@@ -442,6 +494,8 @@ HANDLERS: tuple[Handler, ...] = (
     ws_room_insights,
     ws_learning_reset,
     ws_area_suggest,
+    ws_areas_sync,
+    ws_areas_exclude,
     ws_subscribe,
 )
 

@@ -7,7 +7,8 @@ from typing import Final
 
 from ..const import DOMAIN
 
-HUB_STORE_VERSION: Final = 3  # 2: schedules, presence, holiday (0.7.0); 3: learning (0.8.0)
+# 2: schedules, presence, holiday (0.7.0); 3: learning (0.8.0); 4: rooms from areas (0.9.0)
+HUB_STORE_VERSION: Final = 4
 HUB_SAVE_DELAY: Final = 2  # seconds (debounced Store writes)
 EVALUATE_DELAY: Final = 1.0  # seconds after a watched entity changed
 FIRST_EVALUATE_DELAY: Final = 15.0  # seconds after start (other integrations still loading)
@@ -15,6 +16,7 @@ TICK_INTERVAL: Final = timedelta(seconds=60)  # safety re-evaluation
 STATUS_THROTTLE: Final = 1.0  # seconds between status pushes to one subscription
 TRV_WRITE_TIMEOUT: Final = 30.0  # seconds
 SENSOR_STALE_MS: Final = 3 * 3_600_000
+AREA_SYNC_DELAY: Final = 10.0  # seconds after an area / device / entity registry change
 
 # integrations that also control TRVs (best-effort conflict detection)
 CONFLICT_PLATFORMS: Final = ("better_thermostat", "roommind")
@@ -56,6 +58,19 @@ ROOM_ENTITY_KINDS: Final = (
     ("sensor", "valve"),
     ("sensor", "rate"),
 )
+
+# water heater (Fjord) status ``entities`` (0.9.0): name -> (platform, key), unique id =
+# <device id>_<key>; read only, the hub never controls a water heater
+WATER_HEATER_ENTITY_KEYS: Final[dict[str, tuple[str, str]]] = {
+    "water_heater": ("water_heater", "water_heater"),  # water_heater.WATER_HEATER_KEY
+    "water_temp": ("sensor", "water_temperature"),
+    "setpoint": ("number", "compressor_setpoint"),  # not an entity on current profiles
+    "power": ("sensor", "total_power"),
+    "energy": ("sensor", "energy_total"),
+    "energy_today": ("sensor", "external_energy_daily"),
+    "cost_today": ("sensor", "energy_cost_daily"),
+    "cop_7d": ("sensor", "hot_water_cop_7d"),
+}
 
 # house entity keys (unique id = <device id>_<key>) added in 0.7.0
 HOLIDAY_KEY: Final = "hub_holiday"

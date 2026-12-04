@@ -34,6 +34,7 @@ import type {
   RoomInsights,
   RoomLearning,
   RoomStatus,
+  WaterHeaterStatus,
 } from "./types";
 import {
   entityName,
@@ -736,6 +737,16 @@ interface Daily {
   cost: DayValue[] | null;
 }
 
+/** Recorder data of one water heater (Fjord): tank vs setpoint and daily totals. */
+interface WaterData {
+  start: number;
+  end: number;
+  temp: ChartPoint[];
+  setpoint: ChartPoint[];
+  energy: DayValue[] | null;
+  cost: DayValue[] | null;
+}
+
 export class AdlarHubInsights extends InsightsBase {
   declare private _range: Range;
   declare private _days: Days;
@@ -746,6 +757,9 @@ export class AdlarHubInsights extends InsightsBase {
   declare private _histError: string;
   declare private _dailyError: string;
   declare private _resetting: boolean;
+  declare private _water: Record<string, WaterData>;
+  declare private _waterLoading: boolean;
+  declare private _waterError: string;
 
   static override properties = {
     hass: { attribute: false },
@@ -763,10 +777,15 @@ export class AdlarHubInsights extends InsightsBase {
     _histError: { state: true },
     _dailyError: { state: true },
     _resetting: { state: true },
+    _water: { state: true },
+    _waterLoading: { state: true },
+    _waterError: { state: true },
   };
 
   private _dailySeq = 0;
   private _dailyKey = "";
+  private _waterSeq = 0;
+  private _waterKey = "";
 
   constructor() {
     super();
@@ -779,6 +798,9 @@ export class AdlarHubInsights extends InsightsBase {
     this._histError = "";
     this._dailyError = "";
     this._resetting = false;
+    this._water = {};
+    this._waterLoading = false;
+    this._waterError = "";
   }
 
   protected _loadKey(): string {
@@ -803,6 +825,156 @@ export class AdlarHubInsights extends InsightsBase {
       this._dailyKey = key;
       void this._loadDaily();
     }
+    const waterKey = [
+      this._range,
+      this._days,
+      ...(this.status.water_heaters ?? []).map((w) =>
+        [w.entry_id, w.entities.water_heater, w.entities.water_temp, w.entities.setpoint, w.entities.energy_today, w.entities.cost_today].join(","),
+      ),
+    ].join("|");
+    if (waterKey !== this._waterKey) {
+      this._waterKey = waterKey;
+      void this._loadWater();
+    }
+  }
+
+  /**
+   * Water heaters: tank temperature and setpoint (the water heater entity's attributes, else
+   * the temperature / setpoint sensors) over the trends range, and daily energy and cost.
+   */
+  private async _loadWater(): Promise<void> {
+    const heaters = this.status?.water_heaters ?? [];
+    const seq = ++this._waterSeq;
+    if (!heaters.length) {
+      this._water = {};
+      return;
+    }
+    const r = rangeOf(this._range);
+    const now = new Date();
+    const end = now.getTime();
+    const start = end - r.ms;
+    const slots = daySlots(this._days, now);
+    const dayStart = new Date(slots[0]!.t);
+    const present = (ids: (string | null | undefined)[]): string[] =>
+      ids.filter((x): x is string => !!x);
+    const attrIds = present(heaters.map((w) => w.entities.water_heater));
+    const stateIds = present(
+      heaters.flatMap((w) =>
+        w.entities.water_heater ? [] : [w.entities.water_temp, w.entities.setpoint],
+      ),
+    );
+    const dailyIds = present(heaters.flatMap((w) => [w.entities.energy_today, w.entities.cost_today]));
+    this._waterLoading = true;
+    try {
+      const [attrHist, stateHist, stats] = await Promise.all([
+        fetchHistory(this.hass, attrIds, new Date(start), now, true),
+        fetchHistory(this.hass, stateIds, new Date(start), now, false),
+        fetchStatistics(this.hass, dailyIds, dayStart, now, "day", ["change", "max"]),
+      ]);
+      const missing = dailyIds.filter((id) => !stats[id]?.length);
+      const dailyHist = await fetchHistory(this.hass, missing, dayStart, now, false);
+      if (seq !== this._waterSeq) return;
+      const daily = (id: string | null): DayValue[] | null =>
+        !id
+          ? null
+          : stats[id]?.length
+            ? dailyFromStatistics(slots, stats[id])
+            : dailyMaxFromHistory(slots, dailyHist[id]);
+      const water: Record<string, WaterData> = {};
+      for (const w of heaters) {
+        const e = w.entities;
+        const rows = e.water_heater ? attrHist[e.water_heater] : undefined;
+        water[w.entry_id] = {
+          start,
+          end,
+          temp: e.water_heater
+            ? attributePoints(rows, "current_temperature", start)
+            : e.water_temp
+              ? statePoints(stateHist[e.water_temp], start)
+              : [],
+          setpoint: e.water_heater
+            ? attributePoints(rows, "temperature", start)
+            : e.setpoint
+              ? statePoints(stateHist[e.setpoint], start)
+              : [],
+          energy: daily(e.energy_today),
+          cost: daily(e.cost_today),
+        };
+      }
+      this._water = water;
+      this._waterError = "";
+    } catch (err) {
+      if (seq === this._waterSeq) this._waterError = errorMessage(err);
+    } finally {
+      if (seq === this._waterSeq) this._waterLoading = false;
+    }
+  }
+
+  private _renderWaterHeater(w: WaterHeaterStatus): TemplateResult {
+    const d = this._water[w.entry_id];
+    const e = w.entities;
+    const r = rangeOf(this._range);
+    const lc = locale(this.hass);
+    const start = d?.start ?? Date.now() - r.ms;
+    const end = d?.end ?? Date.now();
+    const slots = daySlots(this._days);
+    const energyUnit = this._unitOf(e.energy_today, "kWh");
+    const titleId = `water-${w.entry_id}`;
+    const hasTemp = !!(e.water_heater || e.water_temp);
+    const missing = (label: string) =>
+      html`<div class="card"><h3>${label}</h3><p class="note muted">No sensor for this yet.</p></div>`;
+    return html`<section class="section" aria-labelledby=${titleId}>
+      <h2 id=${titleId}>Hot water: ${w.title}</h2>
+      ${this._waterError
+        ? html`<p class="note muted">History could not be loaded: ${this._waterError}</p>`
+        : html`${hasTemp
+              ? html`<adlar-time-chart
+                  class="card"
+                  heading="Tank temperature and setpoint"
+                  description=${`Line chart of the ${w.title} tank temperature and its setpoint over the last ${r.label}.`}
+                  .unit=${tempUnit(this.hass)}
+                  .locale=${lc}
+                  ?dark=${this._dark}
+                  ?loading=${this._waterLoading}
+                  .start=${start}
+                  .end=${end}
+                  .series=${[
+                    { key: "temp", label: "Tank", slot: 1, points: d?.temp ?? [] },
+                    { key: "setpoint", label: "Setpoint", slot: 2, points: d?.setpoint ?? [], step: true },
+                  ]}
+                  .tableStep=${r.tableStep}
+                  .format=${this._tempFmt}
+                ></adlar-time-chart>`
+              : missing("Tank temperature and setpoint")}
+            <div class="charts two">
+              ${e.energy_today
+                ? html`<adlar-bar-chart
+                    class="card"
+                    heading="Energy per day"
+                    description=${`Column chart of the ${w.title} energy use per day over the last ${this._days} days, in ${energyUnit}.`}
+                    .unit=${energyUnit}
+                    .locale=${lc}
+                    ?dark=${this._dark}
+                    ?loading=${this._waterLoading}
+                    .bars=${d?.energy ?? slots}
+                    .format=${(v: number | null) => fmtNum(this.hass, v, 1, energyUnit)}
+                  ></adlar-bar-chart>`
+                : missing("Energy per day")}
+              ${e.cost_today
+                ? html`<adlar-bar-chart
+                    class="card"
+                    heading="Cost per day"
+                    description=${`Column chart of the ${w.title} energy cost per day over the last ${this._days} days.`}
+                    .unit=${this.hass.config.currency ?? ""}
+                    .locale=${lc}
+                    ?dark=${this._dark}
+                    ?loading=${this._waterLoading}
+                    .bars=${d?.cost ?? slots}
+                    .format=${(v: number | null) => fmtCost(this.hass, v)}
+                  ></adlar-bar-chart>`
+                : missing("Cost per day")}
+            </div>`}
+    </section>`;
   }
 
   protected async _load(): Promise<void> {
@@ -1112,6 +1284,7 @@ export class AdlarHubInsights extends InsightsBase {
         </div>
         ${this._renderDaily()}
       </section>
+      ${(this.status?.water_heaters ?? []).map((w) => this._renderWaterHeater(w))}
       ${this._renderRooms()}
       ${names.length
         ? html`<p class="note muted">Data from Home Assistant's recorder: ${names.join(", ")}.</p>`

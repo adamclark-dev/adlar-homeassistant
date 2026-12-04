@@ -1,6 +1,6 @@
 [project]
 name = "adlar-heatpump-ha"
-version = "0.8.0"
+version = "0.9.0"
 description = "Home Assistant custom integration for Adlar heat pumps"
 requires-python = ">=3.14"
 

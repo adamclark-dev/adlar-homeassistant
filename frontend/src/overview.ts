@@ -4,10 +4,13 @@ import { live } from "lit/directives/live.js";
 import {
   mdiAccountMultiple,
   mdiAccountOff,
+  mdiAlertCircle,
   mdiChartLine,
   mdiClose,
   mdiFire,
+  mdiFlash,
   mdiMinus,
+  mdiOpenInNew,
   mdiPencil,
   mdiPlus,
   mdiRocketLaunch,
@@ -15,6 +18,7 @@ import {
   mdiTrendingDown,
   mdiTrendingNeutral,
   mdiTrendingUp,
+  mdiWaterBoiler,
   mdiWindowOpenVariant,
 } from "@mdi/js";
 import {
@@ -38,6 +42,8 @@ import type {
   Room,
   RoomMode,
   RoomStatus,
+  WaterHeaterMode,
+  WaterHeaterStatus,
 } from "./types";
 import {
   fireEvent,
@@ -65,6 +71,12 @@ const MODE_LABEL: Record<EffectiveMode, string> = {
   holiday: "Holiday",
   override: "Override",
   preheat: "Pre-heat",
+};
+
+const WATER_MODE_LABEL: Record<WaterHeaterMode, string> = {
+  eco: "Eco",
+  auto: "Auto",
+  boost: "Boost",
 };
 
 const PRICE: Record<PriceLevel, { label: string; icon: string }> = {
@@ -244,6 +256,90 @@ export class AdlarHubOverview extends LitElement {
     </section>`;
   }
 
+  // ---- hot water (Fjord, read only) ----
+
+  private _waterState(w: WaterHeaterStatus): string {
+    if (!w.available) return "Unavailable";
+    if (w.power === false) return "Off";
+    if (w.defrost) return "Defrosting";
+    if (w.compressor_running && w.heater_running) return "Heating (heat pump and heater)";
+    if (w.compressor_running) return "Heating (heat pump)";
+    if (w.heater_running) return "Heating (electric heater)";
+    if (w.power) return "Idle";
+    return "Unknown";
+  }
+
+  private _renderWaterHeater(w: WaterHeaterStatus): TemplateResult {
+    const titleId = `water-${w.entry_id}`;
+    const state = this._waterState(w);
+    const deviceHref = w.device_id ? `/config/devices/device/${encodeURIComponent(w.device_id)}` : null;
+    const cop = w.cop_last_cycle !== null || w.cop_7d !== null;
+    return html`<section class="card water" aria-labelledby=${titleId}>
+      <div class="house-head">
+        <div>
+          <h2 id=${titleId}>${icon(mdiWaterBoiler)} ${w.title}</h2>
+          <p class="muted hp-state">
+            ${w.defrost
+              ? icon(mdiSnowflakeMelt)
+              : w.compressor_running
+                ? icon(mdiFire)
+                : w.heater_running
+                  ? icon(mdiFlash)
+                  : nothing}
+            Hot water: <strong>${state}</strong>
+          </p>
+        </div>
+        <div class="chips">
+          ${w.available && w.power !== null
+            ? html`<span class="chip">${w.power ? "On" : "Off"}</span>`
+            : nothing}
+          ${w.available && w.work_mode
+            ? html`<span class="chip">${WATER_MODE_LABEL[w.work_mode] ?? w.work_mode}</span>`
+            : nothing}
+          ${w.fault_active
+            ? html`<span class="chip fault">${icon(mdiAlertCircle)} Compressor protection</span>`
+            : nothing}
+        </div>
+      </div>
+      <div class="water-temps">
+        <div>
+          <span class="visually-hidden">Tank temperature</span>
+          <span class="big">${fmtTemp(this.hass, w.water_temp)}</span>
+        </div>
+        <p class="muted">Setpoint ${fmtTemp(this.hass, w.setpoint)}</p>
+      </div>
+      <dl class="stats">
+        <div><dt>Power</dt><dd>${fmtNum(this.hass, w.power_w, 0, "W")}</dd></div>
+        <div><dt>Energy today</dt><dd>${fmtNum(this.hass, w.energy_today_kwh, 2, "kWh")}</dd></div>
+        <div><dt>Cost today</dt><dd>${fmtCost(this.hass, w.cost_today)}</dd></div>
+        ${cop
+          ? html`<div>
+              <dt>COP</dt>
+              <dd>
+                ${fmtNum(this.hass, w.cop_last_cycle, 2)}
+                <span class="muted small">last · ${fmtNum(this.hass, w.cop_7d, 2)} 7 d</span>
+              </dd>
+            </div>`
+          : nothing}
+      </dl>
+      ${w.fault_active && w.fault
+        ? html`<p class="muted small">Last fault in the controller's log: ${w.fault}</p>`
+        : nothing}
+      <p class="water-foot muted small">
+        ${w.model} · shown only; the heating hub does not control it.
+        ${deviceHref
+          ? html`<a href=${deviceHref}>${icon(mdiOpenInNew)} Open device</a>`
+          : nothing}
+      </p>
+    </section>`;
+  }
+
+  private _renderWaterHeaters(): TemplateResult | typeof nothing {
+    const heaters = this.status?.water_heaters ?? [];
+    if (!heaters.length) return nothing;
+    return html`${heaters.map((w) => this._renderWaterHeater(w))}`;
+  }
+
   private _renderPresence(): TemplateResult | typeof nothing {
     const p = this.status?.presence;
     if (!p?.configured) return nothing;
@@ -416,6 +512,7 @@ export class AdlarHubOverview extends LitElement {
       <div class="room-head">
         <h3 id=${titleId}>${name}</h3>
         <span class="chip mode-${eff}">${MODE_LABEL[eff] ?? eff}</span>
+        ${room.follow_area ? html`<span class="badge">From area</span>` : nothing}
         <span class="flags">
           ${rs?.calling ? html`<span class="calling">${icon(mdiFire, "Calling for heat")}</span>` : nothing}
           ${rs?.window_open ? html`<span class="window">${icon(mdiWindowOpenVariant, "Window open")}</span>` : nothing}
@@ -613,6 +710,7 @@ export class AdlarHubOverview extends LitElement {
             The heating hub is off: rooms and the heat pump are not being controlled.
           </p>`}
       ${this._renderHouse()}
+      ${this._renderWaterHeaters()}
       <div class="rooms-head">
         <h2 id="rooms-title">Rooms</h2>
         ${this.isAdmin
@@ -628,14 +726,22 @@ export class AdlarHubOverview extends LitElement {
         ? html`<ul class="rooms" aria-labelledby="rooms-title">
             ${this.config.rooms.map((r) => this._renderRoom(r, statusById.get(r.id ?? "")))}
           </ul>`
-        : html`<div class="card empty">
-            <p>No rooms yet.</p>
-            <p class="muted">
-              Add a room, pick its Home Assistant area and the radiator valves (TRVs) in it. The hub
-              then controls those valves and steers the heat pump's flow temperature from the
-              rooms' real demand.
-            </p>
-          </div>`}
+        : this.config.settings.auto_rooms
+          ? html`<div class="card empty">
+              <p>No areas with radiator valves found.</p>
+              <p class="muted">
+                Put your radiator valves (TRVs) in Home Assistant areas and the hub creates a room
+                for every area automatically, or add a room manually.
+              </p>
+            </div>`
+          : html`<div class="card empty">
+              <p>No rooms yet.</p>
+              <p class="muted">
+                Add a room, pick its Home Assistant area and the radiator valves (TRVs) in it. The
+                hub then controls those valves and steers the heat pump's flow temperature from the
+                rooms' real demand.
+              </p>
+            </div>`}
     `;
   }
 
@@ -747,6 +853,7 @@ export class AdlarHubOverview extends LitElement {
       }
       .room-head {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 8px;
         min-block-size: 44px;
@@ -955,6 +1062,51 @@ export class AdlarHubOverview extends LitElement {
       }
       .empty p {
         margin: 0 0 8px;
+      }
+      .water h2 {
+        font-size: 1.25rem;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        overflow-wrap: anywhere;
+      }
+      .water h2 .icon {
+        color: var(--_accent);
+      }
+      .water-temps {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        margin-block-start: 12px;
+      }
+      .water-temps p {
+        margin: 0;
+      }
+      .water .stats {
+        margin-block-end: 8px;
+      }
+      .water p.small {
+        margin: 4px 0 0;
+      }
+      .water-foot {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 12px;
+      }
+      .water-foot a {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        min-block-size: 44px;
+        color: var(--_accent);
+      }
+      .chip.fault {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        background: color-mix(in srgb, var(--_warn) 26%, transparent);
       }
     `,
   ];

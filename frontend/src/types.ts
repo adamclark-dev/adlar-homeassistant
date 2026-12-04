@@ -62,6 +62,8 @@ export interface HubSettings {
   price_preheat_c: number;
   /** Taken off eco/away rooms during expensive hours (never below 12 °C or the holiday temp). */
   price_setback_c: number;
+  /** Create a room for every Home Assistant area with radiator valves and keep it in sync. */
+  auto_rooms: boolean;
 }
 
 export interface HolidayState {
@@ -88,6 +90,12 @@ export interface Room {
   schedule: WeekSchedule;
   /** Drop to the away temperature while nobody is home. */
   use_presence: boolean;
+  /** Devices (TRVs, sensors, valves) come from the area and are kept in sync with it. */
+  follow_area: boolean;
+  /** Created automatically from its area (informational). */
+  auto_created: boolean;
+  /** Area name seen at the last sync (the room follows renames while its name equals it). */
+  area_name?: string | null;
 }
 
 export interface HubConfig {
@@ -95,6 +103,8 @@ export interface HubConfig {
   rooms: Room[];
   settings: HubSettings;
   holiday: HolidayState;
+  /** Areas marked "Don't manage": no room is created for them. */
+  excluded_areas: string[];
 }
 
 export interface HubEntry {
@@ -270,6 +280,66 @@ export interface HubStatus {
   config_version?: number;
   price?: PriceStatus | null;
   entities?: HouseEntities | null;
+  /** Areas with radiator valves (or a room / exclusion), from the last area sync. */
+  areas?: AreaStatus[];
+  /** Fjord hot water heat pumps of other config entries (read only). */
+  water_heaters?: WaterHeaterStatus[];
+}
+
+export type WaterHeaterMode = "eco" | "auto" | "boost";
+
+export interface WaterHeaterEntities {
+  water_heater: string | null;
+  water_temp: string | null;
+  setpoint: string | null;
+  power: string | null;
+  energy: string | null;
+  energy_today: string | null;
+  cost_today: string | null;
+  cop_7d: string | null;
+}
+
+/** A Fjord hot water heat pump; the hub only shows it, it never controls it. */
+export interface WaterHeaterStatus {
+  entry_id: string;
+  title: string;
+  model: string;
+  /** Home Assistant device registry id (for the device page link). */
+  device_id: string | null;
+  available: boolean;
+  power: boolean | null;
+  work_mode: WaterHeaterMode | null;
+  water_temp: number | null;
+  setpoint: number | null;
+  compressor_running: boolean | null;
+  heater_running: boolean | null;
+  defrost: boolean | null;
+  /** The compressor stopped to protect itself (live problem). */
+  fault_active: boolean | null;
+  /** Last fault code in the controller's log (e.g. ERR_23_LP), null when none. */
+  fault: string | null;
+  power_w: number | null;
+  energy_today_kwh: number | null;
+  cost_today: number | null;
+  cop_last_cycle: number | null;
+  cop_7d: number | null;
+  entities: WaterHeaterEntities;
+}
+
+export interface AreaStatus {
+  area_id: string;
+  name: string;
+  trv_count: number;
+  /** The room linked to this area, if any. */
+  room_id: string | null;
+  excluded: boolean;
+}
+
+/** adlar_heatpump/hub/areas/sync result. */
+export interface AreaSyncResult {
+  config: HubConfig;
+  created: string[];
+  removed: string[];
 }
 
 /** A subscription event: a status push, or {closed: true} when the backend ends it. */

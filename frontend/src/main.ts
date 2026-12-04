@@ -404,7 +404,9 @@ export class AdlarHeatingPanel extends LitElement {
           .hass=${this.hass}
           .entryId=${this._entryId}
           .config=${this._config}
+          .status=${this._status}
           .isAdmin=${isAdmin}
+          .basePath=${this._basePath}
         ></adlar-hub-settings>`;
       case "schedule":
         return html`<adlar-schedule-editor

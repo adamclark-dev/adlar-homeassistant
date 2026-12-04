@@ -46,6 +46,18 @@ the learned rate. Price levels come from the smart manager's hourly prices (the 
 cheap-hours sensor, :func:`..core.hub.price.classify_hours`); without prices the price-aware
 feature is inactive (warning ``no_price_data`` while it is enabled). Learned samples and the
 pre-heat accuracy log are persisted with the room runtime (Store v3).
+
+Rooms from areas (0.9.0): with ``auto_rooms`` on, every Home Assistant area with a radiator
+valve becomes a room that follows the area (:mod:`..core.hub.areas`). The sync runs on start,
+when ``auto_rooms`` is switched on, on ``areas/sync`` and (debounced, ``AREA_SYNC_DELAY``) after
+area / device / entity registry changes. Deleting a room linked to an area marks the area
+*Don't manage* (``excluded_areas``) so the sync does not create it again. The area snapshot of
+the last sync is cached for the status ``areas`` list. Store v4.
+
+Water heaters (0.9.0): the status lists every other loaded entry of this integration whose
+profile is a water heater without space heating (Fjord) as ``water_heaters``, read only (the
+hub never writes to them). Their coordinators and smart managers push status updates; the
+subscriptions follow those entries being loaded and unloaded (``SIGNAL_CONFIG_ENTRY_CHANGED``).
 """
 
 from __future__ import annotations
@@ -65,6 +77,11 @@ from homeassistant.components.climate import (
     SERVICE_SET_HVAC_MODE,
     SERVICE_SET_TEMPERATURE,
 )
+from homeassistant.config_entries import (
+    SIGNAL_CONFIG_ENTRY_CHANGED,
+    ConfigEntry,
+    ConfigEntryChange,
+)
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_FRIENDLY_NAME,
@@ -81,11 +98,15 @@ from homeassistant.core import (
     Event,
     EventStateChangedData,
     HomeAssistant,
-    State,
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+)
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -96,7 +117,16 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from ..const import DOMAIN
+from ..core.hub.areas import (
+    AreaDevices,
+    AreaEntity,
+    AreaSyncResult,
+    apply_area,
+    area_snapshot,
+    sync_rooms,
+)
 from ..core.hub.demand import DemandResult, house_demand, weighted_indoor
+from ..core.hub.errors import HubValidationError
 from ..core.hub.flow import FlowState, flow_step, heat_request, heat_wait_reason
 from ..core.hub.learning import RateEstimate, RoomLearning
 from ..core.hub.model import Holiday, HubConfig, HubSettings, Room, migrate_stored
@@ -126,6 +156,7 @@ from ..smart.const import SOURCE_INDOOR
 from ..smart.manager import HubInput
 from ..smart.sources import read_state, reported_ms
 from .const import (
+    AREA_SYNC_DELAY,
     CONFLICT_NAMES,
     CONFLICT_PLATFORMS,
     EVALUATE_DELAY,
@@ -140,6 +171,7 @@ from .const import (
     SOMEONE_HOME_KEY,
     TICK_INTERVAL,
     TRV_WRITE_TIMEOUT,
+    WATER_HEATER_ENTITY_KEYS,
     hub_store_key,
     room_device_identifier,
     room_unique_id,
@@ -200,7 +232,7 @@ def _float(value: Any) -> float | None:
 
 
 class HubStore(Store[dict[str, Any]]):
-    """Hub Store with the v1 -> v2 (0.7.0) and v2 -> v3 (0.8.0) migrations."""
+    """Hub Store with the v1 -> v2 (0.7.0), v2 -> v3 (0.8.0) and v3 -> v4 (0.9.0) migrations."""
 
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
@@ -292,6 +324,15 @@ def detect_conflict(hass: HomeAssistant, trv_entity_id: str) -> str | None:
     return None
 
 
+def _conflict_config_text(hass: HomeAssistant) -> str:
+    """Return the data and options of every RoomMind / Better Thermostat entry."""
+    return "\n".join(
+        f"{dict(config_entry.data)!r}\n{dict(config_entry.options)!r}"
+        for domain in CONFLICT_PLATFORMS
+        for config_entry in hass.config_entries.async_entries(domain)
+    )
+
+
 class HubManager:
     """Owns the heating hub of one Aurora config entry."""
 
@@ -331,6 +372,10 @@ class HubManager:
         self._soon_unsub: CALLBACK_TYPE | None = None
         self._due_unsub: CALLBACK_TYPE | None = None
         self._stop_unsub: CALLBACK_TYPE | None = None
+        self._area_unsub: CALLBACK_TYPE | None = None
+        self._area_snapshot: dict[str, AreaDevices] = {}
+        self._too_many_rooms = False
+        self._water_unsubs: list[CALLBACK_TYPE] = []
         self._lock = asyncio.Lock()
         self._started = False
 
@@ -481,6 +526,8 @@ class HubManager:
         """Load the configuration, watch the room entities and start the timers."""
         self._restore(await self._store.async_load() or {})
         self._remove_orphan_devices()
+        if self._sync_areas():
+            self._config_bumped()
         if not self.settings.presence_configured:
             self._sync_presence_entity()
         self._resubscribe()
@@ -489,6 +536,18 @@ class HubManager:
         self._unsubs.append(self.coordinator.async_add_listener(self._notify_status))
         if self.smart is not None:
             self._unsubs.append(self.smart.async_add_listener(self._notify_status))
+        self._resubscribe_water_heaters()
+        self._unsubs.append(
+            async_dispatcher_connect(
+                self.hass, SIGNAL_CONFIG_ENTRY_CHANGED, self._on_config_entry_changed
+            )
+        )
+        for event_type in (
+            ar.EVENT_AREA_REGISTRY_UPDATED,
+            dr.EVENT_DEVICE_REGISTRY_UPDATED,
+            er.EVENT_ENTITY_REGISTRY_UPDATED,
+        ):
+            self._unsubs.append(self.hass.bus.async_listen(event_type, self._on_registry_updated))
         self._stop_unsub = self.hass.bus.async_listen_once(
             EVENT_HOMEASSISTANT_STOP, self._async_on_hass_stop
         )
@@ -515,13 +574,16 @@ class HubManager:
             self._soon_unsub,
             self._due_unsub,
             self._stop_unsub,
+            self._area_unsub,
         ):
             if unsub is not None:
                 unsub()
         self._track_unsub = self._flow_unsub = self._soon_unsub = None
-        self._due_unsub = self._stop_unsub = None
+        self._due_unsub = self._stop_unsub = self._area_unsub = None
         while self._unsubs:
             self._unsubs.pop()()
+        while self._water_unsubs:
+            self._water_unsubs.pop()()
         if self.smart is not None:
             self.smart.set_hub_input(None)
         await self._store.async_save(self._data_to_save())
@@ -894,6 +956,8 @@ class HubManager:
         self._room_status = statuses
         if self.config.enabled and not self.config.rooms:
             warnings.append({"key": "no_rooms"})
+        if self._too_many_rooms:
+            warnings.append({"key": "too_many_rooms"})
         self.demand = house_demand(states)
         await self._async_control_heat_pump(now, warnings)
         self._push_smart_input()
@@ -1307,6 +1371,10 @@ class HubManager:
             "holiday": self.config.holiday.to_dict(),
             "price": {"enabled": self.settings.price_aware, "level": self.price_level},
             "entities": self.house_entities(),
+            "areas": self.areas_status(),
+            "water_heaters": [
+                self._water_heater_status(entry) for entry in self._water_heater_entries()
+            ],
             "config_version": self.config_version,
         }
 
@@ -1346,13 +1414,45 @@ class HubManager:
         if previous.presence_entities != self.settings.presence_entities:
             self.presence = PresenceState()
         self._sync_presence_entity()
+        if self.settings.auto_rooms and not previous.auto_rooms:
+            self._sync_areas()
+        elif not self.settings.auto_rooms:
+            self._too_many_rooms = False
         await self._async_config_changed(
             timers=previous.control_interval_min != self.settings.control_interval_min
         )
 
     async def async_save_room(self, data: Mapping[str, Any]) -> Room:
-        """Create or update a room; raises KeyError / HubValidationError."""
-        room, created = self.config.save_room(data, uuid4().hex)
+        """Create or update a room; raises KeyError / HubValidationError.
+
+        A room saved with ``follow_area`` takes its devices from its area right away, and
+        that area is no longer marked *Don't manage*.
+        """
+        snapshot: dict[str, AreaDevices] | None = None
+
+        def follow(room: Room) -> Room:
+            nonlocal snapshot
+            if not room.follow_area or room.area_id is None:
+                return room
+            if snapshot is None:
+                snapshot = self._refresh_area_snapshot()
+            area = snapshot.get(room.area_id)
+            if area is None:
+                raise HubValidationError("area_id", "unknown area")
+            taken = {
+                trv for other in self.config.rooms if other.id != room.id for trv in other.trvs
+            }
+            followed = apply_area(room, area, taken)
+            if not followed.trvs:
+                raise HubValidationError(
+                    "follow_area", f"{area.name} has no radiator valves that are free to use"
+                )
+            return followed
+
+        room, created = self.config.save_room(data, uuid4().hex, follow)
+        if room.follow_area and room.area_id in self.config.excluded_areas:
+            # following the area again: the sync must not remove the room as Don't manage
+            self.config.excluded_areas.remove(room.area_id)
         self.runtime(room.id).remember_mode(room.mode)
         if created:
             self._add_room_entities(room)
@@ -1362,11 +1462,21 @@ class HubManager:
         return room
 
     async def async_delete_room(self, room_id: str) -> None:
-        """Delete a room, its entities and its device; raises KeyError."""
-        self.config.remove_room(room_id)
+        """Delete a room, its entities and its device; raises KeyError.
+
+        The room's area (if any) is marked *Don't manage* so the area sync does not create a
+        room for it again.
+        """
+        room = self.config.remove_room(room_id)
+        if room.area_id is not None and room.area_id not in self.config.excluded_areas:
+            self.config.excluded_areas.append(room.area_id)
+        self._drop_room(room_id)
+        await self._async_config_changed()
+
+    @callback
+    def _drop_room(self, room_id: str) -> None:
         self.rooms_rt.pop(room_id, None)
         self._remove_room_entities(room_id)
-        await self._async_config_changed()
 
     async def async_set_boost(self, room_id: str, minutes: int | None) -> None:
         """Boost a room for ``minutes`` (None = the setting, 0 = cancel); raises KeyError."""
@@ -1515,54 +1625,267 @@ class HubManager:
                     self._remove_room_entities(identifier.removeprefix(prefix))
                     break
 
-    # ------------------------------------------------------------------ area suggestions
+    # ------------------------------------------------------------------ water heaters (Fjord)
 
-    def suggest_for_area(self, area_id: str) -> dict[str, Any]:
-        """TRVs, temperature sensors, window sensors and valve entities of an area."""
+    def _water_heater_entries(self) -> list[ConfigEntry[Any]]:
+        """Other loaded entries of this integration that are water heaters without a hub."""
+        result: list[ConfigEntry[Any]] = []
+        for entry in self.hass.config_entries.async_loaded_entries(DOMAIN):
+            if entry.entry_id == self.entry.entry_id:
+                continue
+            profile = getattr(getattr(entry, "runtime_data", None), "profile", None)
+            if profile is None or profile.water_heater is None:
+                continue
+            if "space_heating" in profile.features:
+                continue
+            result.append(entry)
+        return result
+
+    @callback
+    def _resubscribe_water_heaters(self) -> None:
+        """Push the status when a water heater's coordinator or smart manager updates."""
+        while self._water_unsubs:
+            self._water_unsubs.pop()()
+        for entry in self._water_heater_entries():
+            runtime = entry.runtime_data
+            self._water_unsubs.append(runtime.coordinator.async_add_listener(self._notify_status))
+            if runtime.smart is not None:
+                self._water_unsubs.append(runtime.smart.async_add_listener(self._notify_status))
+
+    @callback
+    def _on_config_entry_changed(self, _change: ConfigEntryChange, entry: ConfigEntry) -> None:
+        if entry.domain != DOMAIN or entry.entry_id == self.entry.entry_id or not self._started:
+            return
+        self._resubscribe_water_heaters()
+        self._notify_status()
+
+    def _water_heater_status(self, entry: ConfigEntry[Any]) -> dict[str, Any]:
+        """``WaterHeaterStatus`` of a Fjord entry (read only; null where unknown)."""
+        runtime = entry.runtime_data
+        coordinator = runtime.coordinator
+        profile = runtime.profile
+        values: Mapping[str, Any] = runtime.smart.values if runtime.smart is not None else {}
+        available = coordinator.connected
+
+        def live(key: str) -> Any:
+            return coordinator.get_value(key) if available else None
+
+        def num(value: Any) -> float | None:
+            return _float(value) if value is not None else None
+
+        def flag(value: Any) -> bool | None:
+            return value if isinstance(value, bool) else None
+
+        work_mode = live("work_mode")
+        fault = live("fault")
+        power_w: Any = None
+        if available and profile.energy_total_key:
+            power_w = coordinator.interval_power(profile.energy_total_key)
+        if power_w is None and available:
+            power_w = values.get("measured_power")
+        device = dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, coordinator.device_id), entry.entry_id
+        )
+        return {
+            "entry_id": entry.entry_id,
+            "title": entry.title,
+            "model": profile.name,
+            "device_id": device.id if device is not None else None,
+            "available": available,
+            "power": flag(live("power")),
+            "work_mode": work_mode if work_mode in ("eco", "auto", "boost") else None,
+            "water_temp": num(live("water_temperature")),
+            "setpoint": num(live("compressor_setpoint")),
+            "compressor_running": flag(live("compressor_running")),
+            "heater_running": flag(live("heater_running")),
+            "defrost": flag(live("defrost")),
+            "fault_active": flag(live("fault_active")),
+            "fault": fault.upper() if isinstance(fault, str) and fault != "err_none" else None,
+            "power_w": num(power_w),
+            "energy_today_kwh": num(values.get("external_energy_daily")),
+            "cost_today": num(values.get("energy_cost_daily")),
+            "cop_last_cycle": num(values.get("hot_water_cop_last_cycle")),
+            "cop_7d": num(values.get("hot_water_cop_7d")),
+            "entities": {
+                name: self._entity_id(platform, f"{coordinator.device_id}_{key}")
+                for name, (platform, key) in WATER_HEATER_ENTITY_KEYS.items()
+            },
+        }
+
+    # ------------------------------------------------------------------ areas
+
+    def _area_entities(self) -> list[AreaEntity]:
+        """Climate / sensor / binary sensor registry entities with their resolved area."""
         entities = er.async_get(self.hass)
         devices = dr.async_get(self.hass)
         own_devices = {
             device.id for device in dr.async_entries_for_config_entry(devices, self.entry.entry_id)
         }
-        trvs: list[str] = []
-        sensors: list[str] = []
-        windows: list[str] = []
-        trv_devices: set[str] = set()
-        candidates: list[tuple[er.RegistryEntry, State | None]] = []
+        conflict_text: str | None = None
+        result: list[AreaEntity] = []
         for entry in entities.entities.values():
-            if entry.disabled_by is not None or entry.platform == DOMAIN:
-                continue
-            if entry.device_id in own_devices:
+            if entry.domain not in (CLIMATE_DOMAIN, "sensor", "binary_sensor"):
                 continue
             area = entry.area_id
             if area is None and entry.device_id is not None:
                 device = devices.async_get(entry.device_id)
                 area = device.area_id if device is not None else None
-            if area != area_id:
+            if area is None:
                 continue
-            candidates.append((entry, self.hass.states.get(entry.entity_id)))
-        for entry, _state in candidates:
-            if entry.domain == CLIMATE_DOMAIN:
-                trvs.append(entry.entity_id)
-                if entry.device_id is not None:
-                    trv_devices.add(entry.device_id)
-        for entry, state in candidates:
+            state = self.hass.states.get(entry.entity_id)
             device_class = (
                 (state.attributes.get("device_class") if state is not None else None)
                 or entry.device_class
                 or entry.original_device_class
             )
-            if entry.domain == "sensor" and device_class == "temperature":
-                if entry.device_id not in trv_devices:
-                    sensors.append(entry.entity_id)
-            elif entry.domain == "binary_sensor" and device_class in ("window", "door", "opening"):
-                windows.append(entry.entity_id)
-        valves = {
-            trv: valve for trv in sorted(trvs) if (valve := find_valve_entity(self.hass, trv))
-        }
-        return {
-            "trvs": sorted(trvs),
-            "temperature_sensors": sorted(sensors),
-            "window_sensors": sorted(windows),
-            "valve_entities": valves,
-        }
+            conflict = False
+            if entry.domain == CLIMATE_DOMAIN and entry.platform not in CONFLICT_PLATFORMS:
+                if conflict_text is None:
+                    conflict_text = _conflict_config_text(self.hass)
+                conflict = bool(conflict_text) and (
+                    re.search(re.escape(entry.entity_id) + r"(?![a-z0-9_])", conflict_text)
+                    is not None
+                )
+            result.append(
+                AreaEntity(
+                    entity_id=entry.entity_id,
+                    area_id=area,
+                    platform=entry.platform,
+                    device_id=entry.device_id,
+                    device_class=device_class if isinstance(device_class, str) else None,
+                    disabled=entry.disabled_by is not None,
+                    own=entry.platform == DOMAIN or entry.device_id in own_devices,
+                    conflict=conflict,
+                )
+            )
+        return result
+
+    @callback
+    def _refresh_area_snapshot(self) -> dict[str, AreaDevices]:
+        """Rebuild (and cache) the devices of every area, one pass over the registries."""
+        areas = {area.id: area.name for area in ar.async_get(self.hass).async_list_areas()}
+        self._area_snapshot = area_snapshot(
+            self._area_entities(),
+            areas,
+            CONFLICT_PLATFORMS,
+            lambda trv: find_valve_entity(self.hass, trv),
+        )
+        return self._area_snapshot
+
+    @callback
+    def _sync_areas(self) -> AreaSyncResult | None:
+        """Refresh the area snapshot and, with ``auto_rooms`` on, sync the rooms with it.
+
+        Applies the result (room entities added / removed, devices renamed) without saving;
+        returns None when ``auto_rooms`` is off.
+        """
+        snapshot = self._refresh_area_snapshot()
+        if not self.settings.auto_rooms:
+            self._too_many_rooms = False
+            return None
+        result = sync_rooms(
+            self.config.rooms, snapshot, self.config.excluded_areas, lambda: uuid4().hex
+        )
+        if result.skipped and not self._too_many_rooms:
+            _LOGGER.warning(
+                "%s: heating hub has %d rooms; no room created for areas %s",
+                self.entry.title,
+                len(result.rooms),
+                ", ".join(snapshot[area_id].name for area_id in result.skipped),
+            )
+        self._too_many_rooms = bool(result.skipped)
+        if not result.changed:
+            return result
+        before = {room.id: room for room in self.config.rooms}
+        self.config.rooms = result.rooms
+        for room_id in result.removed:
+            _LOGGER.info(
+                "%s: heating hub room %s removed (its area is gone or has no radiator valves)",
+                self.entry.title,
+                before[room_id].name,
+            )
+            self._drop_room(room_id)
+        for room in result.rooms:
+            if room.id in result.created:
+                _LOGGER.info(
+                    "%s: heating hub room %s created from its area (%d radiator valves)",
+                    self.entry.title,
+                    room.name,
+                    len(room.trvs),
+                )
+                self.runtime(room.id).remember_mode(room.mode)
+                self._add_room_entities(room)
+            elif room.id in result.updated:
+                _LOGGER.info(
+                    "%s: heating hub room %s updated from its area", self.entry.title, room.name
+                )
+                self._update_room_device(room)
+        return result
+
+    async def async_sync_areas(self) -> AreaSyncResult | None:
+        """Sync the rooms with the areas now (None when ``auto_rooms`` is off)."""
+        result = self._sync_areas()
+        if result is not None and result.changed:
+            await self._async_config_changed()
+        else:
+            self._notify_status()
+        return result
+
+    async def async_set_area_excluded(self, area_id: str, excluded: bool) -> None:
+        """Mark an area *Don't manage* (its area-following room is deleted) or manage it again."""
+        if excluded:
+            if area_id not in self.config.excluded_areas:
+                self.config.excluded_areas.append(area_id)
+            for room in [r for r in self.config.rooms if r.area_id == area_id]:
+                if room.follow_area or room.auto_created:
+                    self.config.remove_room(room.id)
+                    self._drop_room(room.id)
+        else:
+            if area_id in self.config.excluded_areas:
+                self.config.excluded_areas.remove(area_id)
+            self._sync_areas()
+        await self._async_config_changed()
+
+    @callback
+    def _on_registry_updated(self, _event: Event[Any]) -> None:
+        self._schedule_area_sync()
+
+    @callback
+    def _schedule_area_sync(self) -> None:
+        """Sync with the areas soon (debounced: an already pending sync is kept)."""
+        if self._area_unsub is not None or not self._started:
+            return
+
+        async def _run(_now: datetime) -> None:
+            self._area_unsub = None
+            if self._started:
+                await self.async_sync_areas()
+
+        self._area_unsub = async_call_later(self.hass, AREA_SYNC_DELAY, _run)
+
+    def areas_status(self) -> list[dict[str, Any]]:
+        """Areas with radiator valves (or a room / exclusion) from the last area snapshot."""
+        rooms = {room.area_id: room for room in reversed(self.config.rooms) if room.area_id}
+        excluded = set(self.config.excluded_areas)
+        result: list[dict[str, Any]] = []
+        for area in sorted(
+            self._area_snapshot.values(), key=lambda a: (a.name.casefold(), a.area_id)
+        ):
+            room = rooms.get(area.area_id)
+            if not area.trvs and room is None and area.area_id not in excluded:
+                continue
+            result.append(
+                {
+                    "area_id": area.area_id,
+                    "name": area.name,
+                    "trv_count": len(area.trvs),
+                    "room_id": room.id if room is not None else None,
+                    "excluded": area.area_id in excluded,
+                }
+            )
+        return result
+
+    def suggest_for_area(self, area_id: str) -> dict[str, Any]:
+        """TRVs, temperature sensors, window sensors and valve entities of an area."""
+        area = self._refresh_area_snapshot().get(area_id)
+        return (area or AreaDevices(area_id, area_id)).suggestion()

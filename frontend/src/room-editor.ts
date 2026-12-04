@@ -4,7 +4,15 @@ import { deleteRoom, errorMessage, saveRoom, suggestArea } from "./api";
 import { renderSwitch, watchHaElements, type EntityFilter } from "./controls";
 import { sharedStyles } from "./styles";
 import { dayName, emptyWeek, renderDayBar, renderHourScale, weekIsEmpty } from "./schedule";
-import { DAYS, type HomeAssistant, type HubConfig, type HubStatus, type Room, type RoomMode } from "./types";
+import {
+  DAYS,
+  type AreaSuggestion,
+  type HomeAssistant,
+  type HubConfig,
+  type HubStatus,
+  type Room,
+  type RoomMode,
+} from "./types";
 import { areaName, entityName, fireEvent, icon, locale } from "./util";
 
 const MODES: { value: RoomMode; label: string; help: string }[] = [
@@ -40,7 +48,12 @@ const newRoom = (): Room => ({
   trv_compensation: true,
   schedule: emptyWeek(),
   use_presence: true,
+  follow_area: false,
+  auto_created: false,
+  area_name: null,
 });
+
+type DeviceFields = Pick<Room, "trvs" | "temperature_sensor" | "window_sensors" | "valve_entities">;
 
 export class AdlarRoomEditor extends LitElement {
   declare hass: HomeAssistant;
@@ -55,6 +68,8 @@ export class AdlarRoomEditor extends LitElement {
   declare private _saving: boolean;
   declare private _message: string;
   declare private _notFound: boolean;
+  /** Shown when a device edit stopped the room from following its area. */
+  declare private _followNote: string;
 
   static override properties = {
     hass: { attribute: false },
@@ -68,6 +83,7 @@ export class AdlarRoomEditor extends LitElement {
     _saving: { state: true },
     _message: { state: true },
     _notFound: { state: true },
+    _followNote: { state: true },
   };
 
   private _loadedFor: string | null | undefined = undefined;
@@ -85,6 +101,7 @@ export class AdlarRoomEditor extends LitElement {
     this._saving = false;
     this._message = "";
     this._notFound = false;
+    this._followNote = "";
     watchHaElements(this);
   }
 
@@ -103,6 +120,7 @@ export class AdlarRoomEditor extends LitElement {
         this._loadedFor = this.roomId;
       }
       this._message = "";
+      this._followNote = "";
     } else if (changed.has("config") && this.roomId !== null && this.config) {
       // Edited elsewhere (an entity, another tab): follow it unless this form has changes.
       const room = this.config.rooms.find((r) => r.id === this.roomId);
@@ -134,9 +152,71 @@ export class AdlarRoomEditor extends LitElement {
       .map((e) => e.entity_id);
   }
 
+  /** TRVs of the other rooms (the backend never gives a TRV to two rooms). */
+  private _takenTrvs(): Set<string> {
+    return new Set(
+      (this.config?.rooms ?? []).filter((r) => r.id !== this._room.id).flatMap((r) => r.trvs),
+    );
+  }
+
+  /** Preview of what the backend applies to a room that follows its area. */
+  private _areaDevices(s: AreaSuggestion): DeviceFields {
+    const taken = this._takenTrvs();
+    const trvs = s.trvs.filter((t) => !taken.has(t));
+    const current = this._room.temperature_sensor;
+    return {
+      trvs,
+      temperature_sensor:
+        current && s.temperature_sensors.includes(current)
+          ? current
+          : (s.temperature_sensors[0] ?? null),
+      window_sensors: s.window_sensors,
+      valve_entities: Object.fromEntries(
+        Object.entries(s.valve_entities).filter(([trv]) => trvs.includes(trv)),
+      ),
+    };
+  }
+
+  private async _loadAreaDevices(areaId: string): Promise<void> {
+    const seq = ++this._suggestSeq;
+    try {
+      const s = await suggestArea(this.hass, this.entryId, areaId);
+      if (seq !== this._suggestSeq || !this._room.follow_area) return;
+      this._patch(this._areaDevices(s));
+    } catch (err) {
+      fireEvent(this, "hub-error", { message: errorMessage(err) });
+    }
+  }
+
+  private _setFollow(on: boolean): void {
+    this._followNote = "";
+    this._patch({ follow_area: on });
+    if (on && this._room.area_id) void this._loadAreaDevices(this._room.area_id);
+  }
+
+  /** A device field edited by hand: the room stops following its area. */
+  private _patchDevices(patch: Partial<DeviceFields>): void {
+    const r = this._room;
+    const changed = (Object.keys(patch) as (keyof DeviceFields)[]).some(
+      (key) => !same(patch[key], r[key]),
+    );
+    if (!changed) return;
+    if (r.follow_area) {
+      this._followNote =
+        "You changed a device, so this room no longer follows its area. Switch Follow area on again to use the area's devices.";
+      this._patch({ ...patch, follow_area: false });
+    } else {
+      this._patch(patch);
+    }
+  }
+
   private async _areaChanged(areaId: string | null): Promise<void> {
-    this._patch({ area_id: areaId });
+    this._patch(areaId ? { area_id: areaId } : { area_id: null, follow_area: false });
     if (!areaId) return;
+    if (this._room.follow_area) {
+      await this._loadAreaDevices(areaId);
+      return;
+    }
     const seq = ++this._suggestSeq;
     try {
       const s = await suggestArea(this.hass, this.entryId, areaId);
@@ -176,14 +256,14 @@ export class AdlarRoomEditor extends LitElement {
     const valve_entities = Object.fromEntries(
       Object.entries(this._room.valve_entities).filter(([trv]) => trvs.includes(trv)),
     );
-    this._patch({ trvs, valve_entities });
+    this._patchDevices({ trvs, valve_entities });
   }
 
   private _setValve(trv: string, entity: string | null): void {
     const valve_entities = { ...this._room.valve_entities };
     if (entity) valve_entities[trv] = entity;
     else delete valve_entities[trv];
-    this._patch({ valve_entities });
+    this._patchDevices({ valve_entities });
   }
 
   private _back(): void {
@@ -254,6 +334,29 @@ export class AdlarRoomEditor extends LitElement {
         )}
       </ul>
     </div>`;
+  }
+
+  private _renderFollow(): TemplateResult {
+    const r = this._room;
+    const disabled = !this.isAdmin || this._saving;
+    return html`<div class="switch-row">
+        <div>
+          <span id="follow-label" class="label">Follow area</span>
+          <p id="follow-help" class="hint">
+            ${r.follow_area
+              ? `Devices come from the area ${areaName(this.hass, r.area_id)}. Radiator valves and sensors you add to or remove from the area in Home Assistant are picked up automatically.`
+              : "The devices below are picked by hand. Switch on to use the area's devices and keep them in sync."}
+          </p>
+        </div>
+        ${renderSwitch({
+          id: "follow-area",
+          checked: r.follow_area,
+          disabled,
+          labelledby: "follow-label",
+          onChange: (checked) => this._setFollow(checked),
+        })}
+      </div>
+      ${this._followNote ? html`<p class="banner" role="status">${this._followNote}</p>` : nothing}`;
   }
 
   private _renderNumber(
@@ -336,6 +439,7 @@ export class AdlarRoomEditor extends LitElement {
         ${icon(mdiArrowLeft)}
       </button>
       <h2 id="editor-title">${this._isNew ? "Add room" : `Edit ${this._room.name || "room"}`}</h2>
+      ${this._room.follow_area ? html`<span class="badge">From area</span>` : nothing}
     </div>`;
 
     if (this._notFound) {
@@ -383,6 +487,7 @@ export class AdlarRoomEditor extends LitElement {
             ></adlar-picker>
           </div>
           <p class="muted" role="status">${this._message}</p>
+          ${r.area_id ? this._renderFollow() : nothing}
 
           <adlar-picker
             kind="entity"
@@ -408,7 +513,7 @@ export class AdlarRoomEditor extends LitElement {
             .areaId=${r.area_id}
             ?disabled=${disabled}
             @value-changed=${(e: CustomEvent<{ value: string | null }>) =>
-              this._patch({ temperature_sensor: e.detail.value })}
+              this._patchDevices({ temperature_sensor: e.detail.value })}
           ></adlar-picker>
 
           <adlar-picker
@@ -422,7 +527,7 @@ export class AdlarRoomEditor extends LitElement {
             .areaId=${r.area_id}
             ?disabled=${disabled}
             @value-changed=${(e: CustomEvent<{ value: string[] }>) =>
-              this._patch({ window_sensors: e.detail.value })}
+              this._patchDevices({ window_sensors: e.detail.value })}
           ></adlar-picker>
 
           ${r.trvs.length
@@ -534,7 +639,9 @@ export class AdlarRoomEditor extends LitElement {
           <h1 id="del-title">Delete ${r.name || "this room"}?</h1>
           <p id="del-desc">
             The room, its entities and its device are removed. The radiator valves themselves are not
-            changed.
+            changed.${r.area_id
+              ? ` The area ${areaName(this.hass, r.area_id)} is marked "Don't manage", so no room is created for it again. You can manage it again in Settings.`
+              : ""}
           </p>
           <div class="actions">
             <button class="btn" value="cancel" autofocus>Cancel</button>

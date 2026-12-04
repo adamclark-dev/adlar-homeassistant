@@ -1,12 +1,14 @@
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
-import { errorMessage, saveSettings } from "./api";
+import { errorMessage, saveSettings, setAreaExcluded, syncAreas } from "./api";
 import { renderSwitch, watchHaElements, type EntityFilter } from "./controls";
 import { sharedStyles } from "./styles";
 import type {
+  AreaStatus,
   FlowControl,
   HomeAssistant,
   HubConfig,
   HubSettings,
+  HubStatus,
   OverrideDuration,
 } from "./types";
 import { fireEvent } from "./util";
@@ -110,28 +112,151 @@ export class AdlarHubSettings extends LitElement {
   declare hass: HomeAssistant;
   declare entryId: string;
   declare config: HubConfig;
+  declare status: HubStatus | null;
   declare isAdmin: boolean;
+  declare basePath: string;
   declare private _draft: HubSettings | null;
   declare private _saving: boolean;
   declare private _message: string;
+  /** An areas/sync or areas/exclude call is running. */
+  declare private _areaBusy: boolean;
+  declare private _areaMessage: string;
 
   static override properties = {
     hass: { attribute: false },
     entryId: { attribute: false },
     config: { attribute: false },
+    status: { attribute: false },
     isAdmin: { attribute: false },
+    basePath: { attribute: false },
     _draft: { state: true },
     _saving: { state: true },
     _message: { state: true },
+    _areaBusy: { state: true },
+    _areaMessage: { state: true },
   };
 
   constructor() {
     super();
+    this.status = null;
     this.isAdmin = false;
+    this.basePath = "";
     this._draft = null;
     this._saving = false;
     this._message = "";
+    this._areaBusy = false;
+    this._areaMessage = "";
     watchHaElements(this);
+  }
+
+  private async _syncAreas(): Promise<void> {
+    this._areaBusy = true;
+    this._areaMessage = "";
+    try {
+      const res = await syncAreas(this.hass, this.entryId);
+      const parts: string[] = [];
+      if (res.created.length) parts.push(`${res.created.length} room${res.created.length > 1 ? "s" : ""} created`);
+      if (res.removed.length) parts.push(`${res.removed.length} room${res.removed.length > 1 ? "s" : ""} removed`);
+      this._areaMessage = parts.length ? `Synced: ${parts.join(", ")}.` : "Rooms are up to date with the areas.";
+      fireEvent(this, "config-changed", { config: res.config });
+    } catch (err) {
+      fireEvent(this, "hub-error", { message: errorMessage(err) });
+    } finally {
+      this._areaBusy = false;
+    }
+  }
+
+  private async _setExcluded(area: AreaStatus, excluded: boolean): Promise<void> {
+    this._areaBusy = true;
+    this._areaMessage = "";
+    try {
+      const config = await setAreaExcluded(this.hass, this.entryId, area.area_id, excluded);
+      this._areaMessage = excluded
+        ? `${area.name} is no longer managed.`
+        : `${area.name} is managed again.`;
+      fireEvent(this, "config-changed", { config });
+    } catch (err) {
+      fireEvent(this, "hub-error", { message: errorMessage(err) });
+    } finally {
+      this._areaBusy = false;
+    }
+  }
+
+  private _renderAreas(): TemplateResult {
+    const autoOn = this.config.settings.auto_rooms;
+    const areas = this.status?.areas ?? [];
+    const disabled = !this.isAdmin || this._areaBusy;
+    const rooms = new Map(this.config.rooms.map((r) => [r.id ?? "", r]));
+    return html`<section class="areas" aria-labelledby="areas-head">
+      <div class="areas-top">
+        <h3 id="areas-head">Areas</h3>
+        <button
+          class="btn"
+          type="button"
+          ?disabled=${disabled || !autoOn}
+          @click=${this._syncAreas}
+        >
+          ${this._areaBusy ? "Working…" : "Sync now"}
+        </button>
+      </div>
+      ${autoOn
+        ? nothing
+        : html`<p class="hint">Switch on and save the setting above to sync rooms with areas.</p>`}
+      ${areas.length
+        ? html`<ul class="area-list">
+            ${areas.map((a) => {
+              const room = a.room_id ? rooms.get(a.room_id) : undefined;
+              const href = room ? `${this.basePath}/room/${encodeURIComponent(a.room_id ?? "")}` : "";
+              const managedByArea = room !== undefined && (room.follow_area || room.auto_created);
+              return html`<li>
+                <div class="area-name">
+                  <span class="label">${a.name}</span>
+                  <span class="hint">
+                    ${a.trv_count === 1 ? "1 radiator valve" : `${a.trv_count} radiator valves`}
+                  </span>
+                </div>
+                <div class="area-state">
+                  ${a.excluded
+                    ? html`<span class="muted">Not managed</span>
+                        <button
+                          class="btn"
+                          type="button"
+                          ?disabled=${disabled}
+                          @click=${() => this._setExcluded(a, false)}
+                        >
+                          Manage again
+                        </button>`
+                    : html`${room
+                          ? html`<a
+                              href=${href}
+                              @click=${(e: MouseEvent) => {
+                                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                                e.preventDefault();
+                                fireEvent(this, "hub-navigate", { path: href });
+                              }}
+                              >${room.name}</a
+                            >`
+                          : html`<span class="muted">No room yet</span>`}
+                        ${managedByArea || !room
+                          ? html`<button
+                              class="btn"
+                              type="button"
+                              ?disabled=${disabled}
+                              @click=${() => this._setExcluded(a, true)}
+                            >
+                              Don't manage
+                            </button>`
+                          : nothing}`}
+                </div>
+              </li>`;
+            })}
+          </ul>`
+        : html`<p class="hint">
+            No areas with radiator valves found. Put your radiator valves (TRVs) in Home Assistant
+            areas.
+          </p>`}
+      <p role="status" class="muted">${this._areaMessage}</p>
+    </section>`;
   }
 
   private get _settings(): HubSettings {
@@ -198,6 +323,27 @@ export class AdlarHubSettings extends LitElement {
         ? nothing
         : html`<p class="banner" role="note">Only administrators can change these settings.</p>`}
       <fieldset class="plain" ?disabled=${!this.isAdmin || this._saving}>
+        <fieldset>
+          <legend>Rooms from areas</legend>
+          <div class="toggle">
+            <span id="auto-rooms-label">Create rooms from areas automatically</span>
+            ${renderSwitch({
+              id: "auto-rooms",
+              checked: s.auto_rooms,
+              disabled: !this.isAdmin || this._saving,
+              labelledby: "auto-rooms-label",
+              onChange: (checked) => this._set("auto_rooms", checked),
+            })}
+          </div>
+          <p class="hint">
+            Every Home Assistant area with a radiator valve (TRV) becomes a room. Its valves,
+            temperature and window sensors come from the area and stay in sync when you move devices
+            between areas. Temperatures, mode and schedule stay yours. Deleting such a room marks its
+            area "Don't manage". Switching this off keeps the existing rooms as they are.
+          </p>
+          ${this._renderAreas()}
+        </fieldset>
+
         <fieldset>
           <legend>Flow control</legend>
           ${FLOW_MODES.map(
@@ -383,6 +529,54 @@ export class AdlarHubSettings extends LitElement {
         .grid {
           grid-template-columns: repeat(2, minmax(0, 1fr));
         }
+      }
+      .areas {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .areas-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .areas-top h3 {
+        font-size: 1rem;
+      }
+      .areas p {
+        margin: 0;
+      }
+      .areas p[role="status"]:empty {
+        display: none;
+      }
+      .area-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      .area-list li {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 16px;
+        padding-block: 8px;
+        border-block-start: 1px solid var(--_divider);
+      }
+      .area-name {
+        display: flex;
+        flex-direction: column;
+      }
+      .area-state {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .area-state a {
+        color: var(--_accent);
       }
       .actions {
         display: flex;

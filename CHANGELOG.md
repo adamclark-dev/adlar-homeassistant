@@ -4,6 +4,35 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-04
+
+### Added
+
+- Heating hub **rooms from Home Assistant areas**: every area with a radiator valve (TRV)
+  becomes a room automatically (setting *Create rooms from areas automatically*, on by default).
+  Such rooms **follow their area**: TRVs, temperature and window sensors and valve entities are
+  kept in sync when devices move between areas (debounced after area / device / entity registry
+  changes), the room follows an area rename unless you renamed it, and it is removed when the
+  area is deleted or has no TRVs left. Temperatures, mode, schedule and learning are never
+  changed by the sync. TRVs of RoomMind / Better Thermostat and TRVs of other rooms are skipped.
+- Room editor: *Follow area* switch and a *From area* badge; editing a device switches following
+  off. Settings: an *Areas* list with **Sync now**, **Don't manage** and **Manage again**.
+- Deleting a room linked to an area marks the area *Don't manage* so it is not recreated;
+  switching *Follow area* on for a room of that area manages it again.
+- **Hot water in the Heating panel**: a Fjord set up next to the Aurora gets a read-only *Hot
+  water* card on the overview (tank and setpoint, mode, compressor / heater / defrost, fault,
+  power, energy and cost today, hot water COP, device link) and a section on the Insights screen
+  (tank vs setpoint, daily energy and cost). The hub never controls the Fjord. Status field
+  `water_heaters`, pushed when the Fjord updates.
+- Websocket commands `hub/areas/sync` and `hub/areas/exclude`; `room/save` accepts
+  `follow_area`; config `excluded_areas`, setting `auto_rooms`, status `areas`, warning
+  `too_many_rooms` (more than 50 rooms).
+
+### Changed
+
+- Hub storage version 4: existing rooms keep their hand-picked devices (`follow_area: false`).
+- `hub/area/suggest` no longer suggests RoomMind / Better Thermostat climate entities.
+
 ## [0.8.0] - 2026-12-04
 
 ### Added

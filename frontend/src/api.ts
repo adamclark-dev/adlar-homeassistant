@@ -4,6 +4,7 @@
 import {
   DAYS,
   type AreaSuggestion,
+  type AreaSyncResult,
   type HomeAssistant,
   type HubConfig,
   type HubEntry,
@@ -29,6 +30,8 @@ export const normalizeRoom = (room: Room): Room => ({
   ...room,
   schedule: { ...emptyWeek(), ...(room.schedule ?? {}) },
   use_presence: room.use_presence ?? true,
+  follow_area: room.follow_area ?? false,
+  auto_created: room.auto_created ?? false,
 });
 
 const SETTINGS_DEFAULTS: Pick<
@@ -43,6 +46,7 @@ const SETTINGS_DEFAULTS: Pick<
   | "price_aware"
   | "price_preheat_c"
   | "price_setback_c"
+  | "auto_rooms"
 > = {
   away_temp: 16,
   away_delay_min: 15,
@@ -54,6 +58,7 @@ const SETTINGS_DEFAULTS: Pick<
   price_aware: false,
   price_preheat_c: 0.5,
   price_setback_c: 1,
+  auto_rooms: true,
 };
 
 const normalizeConfig = (config: HubConfig): HubConfig => ({
@@ -61,6 +66,7 @@ const normalizeConfig = (config: HubConfig): HubConfig => ({
   rooms: config.rooms.map(normalizeRoom),
   settings: { ...SETTINGS_DEFAULTS, ...config.settings },
   holiday: config.holiday ?? { enabled: false, until: null },
+  excluded_areas: config.excluded_areas ?? [],
 });
 
 export const fetchEntries = async (hass: HomeAssistant): Promise<HubEntry[]> =>
@@ -203,6 +209,30 @@ export const suggestArea = async (
   areaId: string,
 ): Promise<AreaSuggestion> =>
   hass.callWS<AreaSuggestion>({ type: `${P}/area/suggest`, entry_id: entryId, area_id: areaId });
+
+/** Create / update / remove the rooms that come from areas now (needs auto_rooms on). */
+export const syncAreas = async (hass: HomeAssistant, entryId: string): Promise<AreaSyncResult> => {
+  const res = await hass.callWS<AreaSyncResult>({ type: `${P}/areas/sync`, entry_id: entryId });
+  return { ...res, config: normalizeConfig(res.config) };
+};
+
+/** Mark an area "Don't manage" (its area room is deleted) or manage it again. */
+export const setAreaExcluded = async (
+  hass: HomeAssistant,
+  entryId: string,
+  areaId: string,
+  excluded: boolean,
+): Promise<HubConfig> =>
+  normalizeConfig(
+    (
+      await hass.callWS<{ config: HubConfig }>({
+        type: `${P}/areas/exclude`,
+        entry_id: entryId,
+        area_id: areaId,
+        excluded,
+      })
+    ).config,
+  );
 
 /** Learned heat-up rate and the full pre-heat accuracy log of one room. */
 export const fetchRoomInsights = async (
