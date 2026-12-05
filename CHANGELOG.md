@@ -4,6 +4,29 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.12.1] - 2026-12-05
+
+### Changed
+
+- **The heating hub no longer works as an on/off thermostat.** Space heating stays on at low
+  power while the rooms are at target (adaptive control lowers the water setpoint and the unit
+  modulates down) instead of being switched off whenever no room calls for heat, which made the
+  heat pump restart hard at high compressor frequency and 44–48 °C flow. It is switched off only
+  when every heated room with a known temperature is at least *Switch-off margin*
+  (`heat_off_margin_c`, 0.2–2 °C, default 0.5) above its target continuously for *Switch-off
+  delay* (`heat_off_delay_min`, 5–240 min, default 30), or when the outdoor temperature is at or
+  above *No heating above outdoor* (`heat_off_outdoor_c`, 10–25 °C, default 16) and no room
+  calls. The minimum run / off times and the cycle guard are unchanged.
+
+### Added
+
+- Setting *Switch heating off as soon as rooms reach target* (`heat_off_when_satisfied`,
+  default off) restores the previous rule.
+- Event `hub_heat_off` reasons `rooms_warm`, `outdoor_warm`, `rooms_off` (no room heated) and
+  `satisfied` (previous rule; was `rooms`). Hub status `flow` has `heat_off_rule`, `warm_since`,
+  `heat_off_by_hub` and `heat_off_reason`; the house card shows *Heating off: all rooms warm* /
+  *Heating off: warm outside*.
+
 ## [0.12.0] - 2026-12-05
 
 ### Added

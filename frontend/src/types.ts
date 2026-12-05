@@ -72,6 +72,14 @@ export interface HubSettings {
   cycle_guard: boolean;
   /** Longest hold of the cycle guard (min). */
   cycle_guard_max_off_min: number;
+  /** 0.12.1: true = switch heating off as soon as no room calls (on/off thermostat rule). */
+  heat_off_when_satisfied: boolean;
+  /** 0.12.1: every room this far above its target before heating switches off (°C). */
+  heat_off_margin_c: number;
+  /** 0.12.1: ...continuously for this long (min). */
+  heat_off_delay_min: number;
+  /** 0.12.1: no heating at or above this outdoor temperature when no room calls (°C). */
+  heat_off_outdoor_c: number;
   /** Weekly report delivery: "" (off), "persistent" or a notify.<name> action. */
   report_notify: string;
   report_day: ReportDay;
@@ -286,7 +294,16 @@ export interface FlowStatus {
   adjustment_c: number | null;
   reason: string | null;
   next_step_at: Timestamp;
+  /** 0.12.1: "satisfied" = off as soon as no room calls, "warm" = off when clearly warm. */
+  heat_off_rule?: "satisfied" | "warm";
+  /** 0.12.1: since when every room is warm by the margin (null = not warm). */
+  warm_since?: Timestamp;
+  heat_off_by_hub?: boolean;
+  /** 0.12.1: why the hub switched heating off (null while it is not off by the hub). */
+  heat_off_reason?: HeatOffReason | null;
 }
+
+export type HeatOffReason = "satisfied" | "rooms_warm" | "rooms_off" | "outdoor_warm" | "cycle_guard";
 
 export interface TrvStatus {
   entity_id: string;

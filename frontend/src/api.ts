@@ -51,6 +51,10 @@ const SETTINGS_DEFAULTS: Pick<
   | "price_comfort_dip_c"
   | "dispatch_entity"
   | "auto_rooms"
+  | "heat_off_when_satisfied"
+  | "heat_off_margin_c"
+  | "heat_off_delay_min"
+  | "heat_off_outdoor_c"
   | "report_notify"
   | "report_day"
   | "report_time"
@@ -68,6 +72,10 @@ const SETTINGS_DEFAULTS: Pick<
   price_comfort_dip_c: 0,
   dispatch_entity: "",
   auto_rooms: true,
+  heat_off_when_satisfied: false,
+  heat_off_margin_c: 0.5,
+  heat_off_delay_min: 30,
+  heat_off_outdoor_c: 16,
   report_notify: "",
   report_day: "sun",
   report_time: "18:00",

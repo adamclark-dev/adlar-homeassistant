@@ -35,6 +35,7 @@ import { preheatText } from "./insights";
 import { sharedStyles } from "./styles";
 import type {
   EffectiveMode,
+  HeatOffReason,
   HomeAssistant,
   HubConfig,
   HubStatus,
@@ -60,6 +61,14 @@ import {
   toLocalInput,
   warningText,
 } from "./util";
+
+/** House card line while the hub has heating off (the cycle guard shows its own line). */
+const HEAT_OFF_TEXT: Partial<Record<HeatOffReason, string>> = {
+  rooms_warm: "Heating off: all rooms warm",
+  outdoor_warm: "Heating off: warm outside",
+  rooms_off: "Heating off: no room is heated",
+  satisfied: "Heating off: no room needs heat",
+};
 
 const MODE_LABEL: Record<EffectiveMode, string> = {
   comfort: "Comfort",
@@ -252,9 +261,18 @@ export class AdlarHubOverview extends LitElement {
           ? html` · next step ${fmtTime(this.hass, next)}`
           : nothing}
       </p>
+      ${this._renderHeatOff()}
       ${this._renderCycling()}
       ${this._renderAway()}
     </section>`;
+  }
+
+  /** Why the hub switched heating off (0.12.1); the cycle guard has its own line. */
+  private _renderHeatOff(): TemplateResult | typeof nothing {
+    const flow = this.status?.flow;
+    if (!flow?.heat_off_by_hub || !flow.heat_off_reason) return nothing;
+    const text = HEAT_OFF_TEXT[flow.heat_off_reason];
+    return text ? html`<p class="flow muted"><strong>${text}</strong></p>` : nothing;
   }
 
   private _renderCycling(): TemplateResult | typeof nothing {

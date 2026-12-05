@@ -26,6 +26,10 @@ that support an external sensor, ``off``) and the cycle guard settings (``cycle_
 in expensive hours ``price_comfort_dip_c`` (0-1.0, default 0) and ``dispatch_entity`` (``""`` =
 find the Octopus Intelligent dispatching entity, ``"none"``, or a ``binary_sensor`` entity id).
 Store v7 (no data change: the new settings take their defaults when the configuration is loaded).
+
+0.12.1: heat-off rule settings (:func:`~.flow.heat_request`): ``heat_off_when_satisfied`` (false =
+keep heating on at low power; true = the rule before 0.12.1), ``heat_off_margin_c``,
+``heat_off_delay_min`` and ``heat_off_outdoor_c``. No Store change (defaults fill in on load).
 """
 
 from __future__ import annotations
@@ -80,8 +84,17 @@ SETTING_RANGES: Final[dict[str, tuple[type, float, float]]] = {
     "price_setback_c": (float, 0.0, 5.0),
     "price_comfort_dip_c": (float, 0.0, 1.0),
     "cycle_guard_max_off_min": (int, 10, 240),
+    "heat_off_margin_c": (float, 0.2, 2.0),
+    "heat_off_delay_min": (int, 5, 240),
+    "heat_off_outdoor_c": (float, 10.0, 25.0),
 }
-BOOL_SETTINGS: Final = ("preheat_enabled", "price_aware", "auto_rooms", "cycle_guard")
+BOOL_SETTINGS: Final = (
+    "preheat_enabled",
+    "price_aware",
+    "auto_rooms",
+    "cycle_guard",
+    "heat_off_when_satisfied",
+)
 
 
 def _number(name: str, value: Any, kind: type, lo: float, hi: float) -> float | int:
@@ -152,6 +165,12 @@ class HubSettings:
     auto_rooms: bool = True
     cycle_guard: bool = True
     cycle_guard_max_off_min: int = 60
+    # heat-off rule (0.12.1): false = keep heating on at low power until the rooms are clearly
+    # warm (margin, delay) or it is warm outside; true = off as soon as no room calls
+    heat_off_when_satisfied: bool = False
+    heat_off_margin_c: float = 0.5
+    heat_off_delay_min: int = 30
+    heat_off_outdoor_c: float = 16.0
     # weekly report delivery (0.10.0, worker B; validated by core/report/weekly.py)
     report_notify: str = ""
     report_day: str = "sun"

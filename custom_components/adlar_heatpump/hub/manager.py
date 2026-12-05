@@ -23,9 +23,11 @@ Control precedence (one writer per output, never two competing ones):
    Without adaptive control applying its setpoint, the hub's flow adjustment is computed and
    shown but not applied (warning ``adaptive_control_off``). With no heated room that has a
    temperature, adaptive control falls back to its configured indoor source.
-3. **Heat pump on/off**: only the hub switches space heating off (no room calls for heat, all
-   room temperatures known, ran ``min_run``) and on again (only when the hub switched it off,
-   after ``min_off``), through the same mode composition as the climate entity, so a hot water
+3. **Heat pump on/off**: only the hub switches space heating off (ran ``min_run`` and, since
+   0.12.1 by default, every room warm by ``heat_off_margin_c`` for ``heat_off_delay_min`` or
+   warm outside; with ``heat_off_when_satisfied`` as soon as no room calls for heat with all
+   room temperatures known: :func:`..core.hub.flow.heat_request`) and on again (only when the
+   hub switched it off, after ``min_off``), through the same mode composition as the climate entity, so a hot water
    part of the mode is kept. A unit that is cooling, or that the user switched off, is not
    switched on. Disabling the hub (or ``flow_control = off``) switches heating back on if the
    hub had switched it off (after ``min_off``, like every hub switch). Removing the
@@ -101,6 +103,12 @@ integral wind-up). Octopus Intelligent dispatch (``dispatch_entity``: auto = the
 ``octopus_energy`` ``binary_sensor.*_intelligent_dispatching``, ``none``, or an entity id):
 while it is ``on`` the price level is ``cheap`` (source ``dispatch``) and its planned
 dispatches count as cheap for pre-heat (:mod:`..core.hub.dispatch`). Store v7.
+
+0.12.1: heating stays on at low power instead of on/off thermostat control (see 3. above). The
+outdoor temperature of the heat-off rule is the one the learning uses (smart manager source,
+else the heat pump's ambient sensor). Events ``hub_heat_off`` carry the reason (``rooms_warm``,
+``rooms_off``, ``outdoor_warm``, ``satisfied``, ``cycle_guard``); the flow status adds
+``heat_off_rule``, ``warm_since``, ``heat_off_by_hub`` and ``heat_off_reason``.
 """
 
 from __future__ import annotations
@@ -200,7 +208,13 @@ from ..core.hub.external import (
     read_options,
     select_option,
 )
-from ..core.hub.flow import FlowState, flow_step, heat_request, heat_wait_reason
+from ..core.hub.flow import (
+    OFF_REASONS,
+    FlowState,
+    flow_step,
+    heat_request,
+    heat_wait_reason,
+)
 from ..core.hub.learning import RateEstimate, RoomLearning
 from ..core.hub.model import Holiday, HubConfig, HubSettings, Room, migrate_stored
 from ..core.hub.override import Override, make_override, override_until
@@ -1681,16 +1695,23 @@ class HubManager:
                 and now - self.flow.heat_changed_ms >= self.settings.min_off_min * 60_000
             ):
                 await self._async_switch_heat("on", space, dhw, now, "hub_inactive")
+            self.flow.warm_since_ms = None
             return
         if await self._async_cycle_guard(now, running, space, dhw):
             self._wait_reason = "cycle_guard"
+            self.flow.warm_since_ms = None
             return
-        request = heat_request(self.flow, self.room_states, self.settings, now, space=space)
+        outdoor = self._outdoor_temperature(now)
+        request = heat_request(
+            self.flow, self.room_states, self.settings, now, space=space, outdoor=outdoor
+        )
         if request is not None:
-            await self._async_switch_heat(request, space, dhw, now, "rooms")
+            await self._async_switch_heat(
+                request, space, dhw, now, self.flow.request_reason or "rooms"
+            )
             return
         self._wait_reason = heat_wait_reason(
-            self.flow, self.room_states, self.settings, now, space=space
+            self.flow, self.room_states, self.settings, now, space=space, outdoor=outdoor
         )
         if (
             not running
@@ -1781,8 +1802,12 @@ class HubManager:
         self.flow.heat_running = request == "on"
         self.flow.heat_changed_ms = now
         self.flow.heat_off_by_hub = request == "off"
+        self.flow.warm_since_ms = None
         if request == "off":
             self.flow.space_before_off = before
+            self.flow.off_reason = reason if reason in OFF_REASONS else None
+        else:
+            self.flow.off_reason = None
         self.coordinator.async_fire_event(
             EVENT_HUB_HEAT_ON if request == "on" else EVENT_HUB_HEAT_OFF, {"reason": reason}
         )
@@ -1996,6 +2021,11 @@ class HubManager:
                 "next_step_at": iso_from_ms(self.flow.next_step_at(self.settings))
                 if self.flow_active
                 else None,
+                # 0.12.1: heat-off rule, start of the warm period and why the hub switched off
+                "heat_off_rule": "satisfied" if self.settings.heat_off_when_satisfied else "warm",
+                "warm_since": iso_from_ms(self.flow.warm_since_ms),
+                "heat_off_by_hub": self.flow.heat_off_by_hub,
+                "heat_off_reason": self.flow.off_reason if self.flow.heat_off_by_hub else None,
             },
             "rooms": [*self._room_status],
             "warnings": [*self.warnings],

@@ -488,7 +488,9 @@ async def test_removal_restores_heating(hass: HomeAssistant, aurora_fake: FakeTu
     await setup_entry(hass, entry)
     async_mock_service(hass, "climate", "set_temperature")
     hub = _hub(entry)
-    await hub.async_save_settings({"min_run_min": 0, "min_off_min": 0})
+    await hub.async_save_settings(
+        {"min_run_min": 0, "min_off_min": 0, "heat_off_when_satisfied": True}
+    )
     await _room(hub)
     await hub.async_evaluate()
     assert hub.flow.heat_off_by_hub
@@ -508,7 +510,9 @@ async def test_reload_does_not_restore_heating(hass: HomeAssistant, aurora_fake:
     await setup_entry(hass, entry)
     async_mock_service(hass, "climate", "set_temperature")
     hub = _hub(entry)
-    await hub.async_save_settings({"min_run_min": 0, "min_off_min": 0})
+    await hub.async_save_settings(
+        {"min_run_min": 0, "min_off_min": 0, "heat_off_when_satisfied": True}
+    )
     await _room(hub)
     await hub.async_evaluate()
     writes = len(aurora_fake.writes)

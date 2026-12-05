@@ -13,10 +13,23 @@ Valve-led flow temperature (``flow_control = "valve_led"``), one step per contro
 The cumulative adjustment is clamped to ±3 °C. ``"deficit"`` mode keeps it at 0 (the
 weighted room temperature / target drive the existing adaptive PI) and ``"off"`` disables it.
 
-Heat on/off (:func:`heat_request`): space heating is switched off when no heated room calls
-for heat (all room temperatures known) and it has run ``min_run``; it is switched on again
-only when the hub switched it off and it has been off for ``min_off``. A heat pump that is
-cooling is never touched.
+Heat on/off (:func:`heat_request`): space heating is switched on again only when a room
+calls, the hub switched it off and it has been off for ``min_off``. A heat pump that is cooling
+is never touched. Switching off needs ``min_run`` and (0.12.1) one of:
+
+* default (``heat_off_when_satisfied`` false): heating keeps running at low power (adaptive
+  control lowers the water setpoint) and is switched off only when every heated room with a
+  known temperature is at least ``heat_off_margin_c`` above its target (at least one such room,
+  no room calling; or no room heated at all) continuously for ``heat_off_delay_min``
+  (``rooms_warm`` / ``rooms_off``), or the outdoor temperature is at least
+  ``heat_off_outdoor_c``, no room calls and no room has a cheap-hour price boost
+  (``outdoor_warm``);
+* ``heat_off_when_satisfied`` true (the rule before 0.12.1): no heated room calls and every
+  heated room's temperature is known (``satisfied``).
+
+The reason of the latest request is kept in ``FlowState.request_reason`` (runtime only); the
+start of the warm period ``warm_since_ms`` is runtime only as well (a restart starts the delay
+again).
 """
 
 from __future__ import annotations
@@ -55,6 +68,9 @@ REASONS: Final = (
 
 type HeatRequest = Literal["on", "off"]
 
+# why the hub switched heating off (``FlowState.off_reason``, shared with the panel / events)
+OFF_REASONS: Final = ("satisfied", "rooms_warm", "rooms_off", "outdoor_warm", "cycle_guard")
+
 
 def _num(value: Any, default: float = 0.0) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -73,6 +89,11 @@ class FlowState:
     heat_changed_ms: float = 0
     heat_off_by_hub: bool = False
     space_before_off: str | None = None
+    # why the hub switched heating off (one of OFF_REASONS; persisted, 0.12.1)
+    off_reason: str | None = None
+    # runtime only (0.12.1): start of the current warm period, reason of the latest request
+    warm_since_ms: float | None = None
+    request_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """JSON form."""
@@ -84,6 +105,7 @@ class FlowState:
             "heat_changed_ms": self.heat_changed_ms,
             "heat_off_by_hub": self.heat_off_by_hub,
             "space_before_off": self.space_before_off,
+            "off_reason": self.off_reason,
         }
 
     @classmethod
@@ -103,6 +125,8 @@ class FlowState:
         state.heat_off_by_hub = data.get("heat_off_by_hub") is True
         space = data.get("space_before_off")
         state.space_before_off = space if isinstance(space, str) else None
+        off_reason = data.get("off_reason")
+        state.off_reason = off_reason if off_reason in OFF_REASONS else None
         return state
 
     def next_step_at(self, settings: HubSettings) -> float | None:
@@ -125,6 +149,7 @@ class FlowState:
             self.heat_changed_ms = now_ms
             if running:
                 self.heat_off_by_hub = False
+                self.off_reason = None
 
 
 def _clamp(value: float) -> float:
@@ -187,6 +212,76 @@ def all_temperatures_known(rooms: Sequence[RoomState]) -> bool:
     return all(room.temperature is not None for room in rooms if room.heated)
 
 
+def _rooms_warm(rooms: Sequence[RoomState], margin_c: float) -> str | None:
+    """``rooms_warm`` / ``rooms_off`` when the rooms need no heat (before the delay)."""
+    if not rooms or any(room.calling for room in rooms):
+        return None
+    heated = [room for room in rooms if room.heated]
+    if not heated:
+        return "rooms_off"
+    known = [room for room in heated if room.temperature is not None]
+    if known and all(
+        js_round_to((room.temperature or 0.0) - (room.target or 0.0), 2) >= margin_c
+        for room in known
+    ):
+        return "rooms_warm"
+    return None
+
+
+def _off_candidate(
+    state: FlowState,
+    rooms: Sequence[RoomState],
+    settings: HubSettings,
+    now_ms: float,
+    outdoor: float | None,
+) -> str | None:
+    """Why heating may be switched off now, ignoring ``min_run`` (None = keep it on)."""
+    calling = any(room.calling for room in rooms)
+    if settings.heat_off_when_satisfied:
+        if rooms and not calling and all_temperatures_known(rooms):
+            return "satisfied"
+        return None
+    if (
+        rooms
+        and not calling
+        and outdoor is not None
+        and outdoor >= settings.heat_off_outdoor_c
+        and not any(room.heated and room.price_adjust_c > 0 for room in rooms)
+    ):
+        # not during a cheap-hour price boost (0.12.0 stores heat then; rooms_warm still
+        # applies against the boosted target)
+        return "outdoor_warm"
+    warm = _rooms_warm(rooms, settings.heat_off_margin_c)
+    if (
+        warm is not None
+        and state.warm_since_ms is not None
+        and now_ms - state.warm_since_ms >= settings.heat_off_delay_min * 60_000
+    ):
+        return warm
+    return None
+
+
+def _track_warm(
+    state: FlowState,
+    rooms: Sequence[RoomState],
+    settings: HubSettings,
+    now_ms: float,
+    *,
+    space: str | None,
+) -> None:
+    """Start / reset ``warm_since_ms`` (only while heating runs under the default rule)."""
+    if (
+        settings.flow_control == "off"
+        or settings.heat_off_when_satisfied
+        or space == "cool"
+        or not state.heat_running
+        or _rooms_warm(rooms, settings.heat_off_margin_c) is None
+    ):
+        state.warm_since_ms = None
+    elif state.warm_since_ms is None:
+        state.warm_since_ms = now_ms
+
+
 def heat_wait_reason(
     state: FlowState,
     rooms: Sequence[RoomState],
@@ -194,6 +289,7 @@ def heat_wait_reason(
     now_ms: float,
     *,
     space: str | None,
+    outdoor: float | None = None,
 ) -> str | None:
     """``min_run`` / ``min_off`` while a heat off / on request waits for its minimum time."""
     if settings.flow_control == "off" or space == "cool" or state.heat_running is None:
@@ -201,7 +297,7 @@ def heat_wait_reason(
     elapsed_min = (now_ms - state.heat_changed_ms) / 60_000
     calling = any(room.calling for room in rooms)
     if state.heat_running:
-        if rooms and not calling and all_temperatures_known(rooms):
+        if _off_candidate(state, rooms, settings, now_ms, outdoor) is not None:
             return "min_run" if elapsed_min < settings.min_run_min else None
         return None
     if calling and state.heat_off_by_hub and elapsed_min < settings.min_off_min:
@@ -216,21 +312,27 @@ def heat_request(
     now_ms: float,
     *,
     space: str | None,
+    outdoor: float | None = None,
 ) -> HeatRequest | None:
-    """Switch space heating on / off? (``space`` = current space component, None = off)."""
+    """Switch space heating on / off? (``space`` = current space component, None = off).
+
+    ``outdoor`` is the outdoor temperature (None = unknown). The reason of a request is left in
+    ``state.request_reason`` (``rooms`` for on, one of :data:`OFF_REASONS` for off).
+    """
+    _track_warm(state, rooms, settings, now_ms, space=space)
     if settings.flow_control == "off" or space == "cool" or state.heat_running is None:
         return None
     elapsed_min = (now_ms - state.heat_changed_ms) / 60_000
     calling = any(room.calling for room in rooms)
     if state.heat_running:
-        if (
-            rooms
-            and not calling
-            and all_temperatures_known(rooms)
-            and elapsed_min >= settings.min_run_min
-        ):
-            return "off"
-        return None
+        if elapsed_min < settings.min_run_min:
+            return None
+        reason = _off_candidate(state, rooms, settings, now_ms, outdoor)
+        if reason is None:
+            return None
+        state.request_reason = reason
+        return "off"
     if calling and state.heat_off_by_hub and elapsed_min >= settings.min_off_min:
+        state.request_reason = "rooms"
         return "on"
     return None

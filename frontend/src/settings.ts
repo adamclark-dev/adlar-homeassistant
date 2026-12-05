@@ -92,6 +92,12 @@ const CYCLE_GUARD_FIELDS: NumberField[] = [
   { key: "cycle_guard_max_off_min", label: "Longest hold", unit: "min", min: 10, max: 240, step: 5, help: "Heating resumes after this at the latest." },
 ];
 
+const HEAT_OFF_FIELDS: NumberField[] = [
+  { key: "heat_off_margin_c", label: "Switch-off margin", unit: "°C", min: 0.2, max: 2, step: 0.1, help: "Every room with a temperature must be at least this much above its target." },
+  { key: "heat_off_delay_min", label: "Switch-off delay", unit: "min", min: 5, max: 240, step: 5, help: "…continuously for this long before heating switches off." },
+  { key: "heat_off_outdoor_c", label: "No heating above outdoor", unit: "°C", min: 10, max: 25, step: 0.5, help: "At or above this outdoor temperature heating switches off once no room calls for heat." },
+];
+
 const GROUPS: { title: string; fields: NumberField[] }[] = [
   {
     title: "Flow temperature",
@@ -492,6 +498,25 @@ export class AdlarHubSettings extends LitElement {
             <div class="grid">${g.fields.map((f) => this._renderNumber(f))}</div>
           </fieldset>`,
         )}
+
+        <fieldset>
+          <legend>Switching heating off</legend>
+          <div class="toggle">
+            <span id="heat-off-satisfied-label">Switch heating off as soon as rooms reach target</span>
+            ${renderSwitch({
+              id: "heat-off-satisfied",
+              checked: s.heat_off_when_satisfied,
+              disabled: !this.isAdmin || this._saving,
+              labelledby: "heat-off-satisfied-label",
+              onChange: (checked) => this._set("heat_off_when_satisfied", checked),
+            })}
+          </div>
+          <p class="hint">
+            Off (recommended for heat pumps): heating keeps running at low power and only switches
+            off when every room is warm by the margin below for the delay, or it is warm outside.
+          </p>
+          <div class="grid">${HEAT_OFF_FIELDS.map((f) => this._renderNumber(f))}</div>
+        </fieldset>
 
         <fieldset>
           <legend>Fewer short cycles</legend>

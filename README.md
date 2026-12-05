@@ -348,9 +348,11 @@ own temperature sensor and window sensors, a comfort and an eco temperature and 
   and back on after the close delay;
 - works out which rooms call for heat (start 0.2 °C below target, stop 0.1 °C above), the house
   heat demand and the room that needs heat most;
-- drives the heat pump from the rooms' real demand (see *Control precedence* below) and switches
-  space heating off when no room calls for heat and on again when one does, respecting the
-  minimum run and off times. Hot water keeps working while space heating is off.
+- drives the heat pump from the rooms' real demand (see *Control precedence* below). Space
+  heating stays on at low power while the rooms are at target (adaptive control lowers the water
+  setpoint so the unit modulates down) and is only switched off when the house is clearly warm
+  or it is warm outside (see *Switching heating off*), and on again when a room calls, respecting
+  the minimum run and off times. Hot water keeps working while space heating is off.
 
 Each room becomes a device with a climate entity, *Calling for heat* and *Window open* binary
 sensors, a *Valve* sensor and a diagnostic *Heat-up rate* sensor (°C/h, see *Learning*). The climate entity's HVAC modes are *Auto* (follow the schedule),
@@ -361,7 +363,24 @@ mode, the next schedule change, when an override ends and whether pre-heat runs
 a *Heating hub* switch (master switch), a *Holiday mode* switch, *Heat demand*, *Demand room*
 and *Flow adjustment* sensors, a diagnostic *Compressor starts (24 h)* sensor and, with presence
 entities set, a *Someone home* binary sensor.
-Events: `hub_heat_off` and `hub_heat_on` when the hub switches space heating.
+Events: `hub_heat_off` and `hub_heat_on` when the hub switches space heating (field `reason`:
+`rooms_warm`, `outdoor_warm`, `rooms_off`, `satisfied` or `cycle_guard` for off, `rooms` or
+`hub_inactive` for on).
+
+**Switching heating off.** A heat pump runs best modulating at low power: switching it fully off
+whenever the rooms reach target and back on when one cools makes it restart hard at a high
+compressor frequency and flow temperature. So by default (settings, *Switching heating off*) the
+hub keeps space heating on and switches it off only when
+
+- every heated room with a known temperature is at least *Switch-off margin* (0.5 °C) above its
+  target, continuously for *Switch-off delay* (30 minutes) — house card *Heating off: all rooms
+  warm* (no room heated at all, e.g. all rooms off, counts the same way: *no room is heated*), or
+- the outdoor temperature (the one adaptive control uses) is at or above *No heating above
+  outdoor* (16 °C) and no room calls for heat — *Heating off: warm outside*.
+
+The minimum run time applies as well; heating comes back on when a room calls (after the
+minimum off time). *Switch heating off as soon as rooms reach target* restores the on/off rule
+of 0.12.0 and earlier (off as soon as no room calls and every room temperature is known).
 
 **Rooms from areas.** With *Create rooms from areas automatically* on (the default, in the
 panel's settings), every Home Assistant area that contains a radiator valve becomes a room, named
@@ -497,8 +516,8 @@ coming back to the screen is instant (refreshed every 5 minutes).
 1. Put every TRV, and each room's temperature and window sensors, in the room's Home Assistant
    area. Open **Heating** in the sidebar: a room appears for every area with a TRV. (Or choose
    **Add room**, pick the area and check the suggested TRVs and sensors.)
-2. Check each room's devices and set its comfort and eco temperatures and schedule. Add every room the heat pump heats: the hub switches space heating off when
-   none of its rooms needs heat.
+2. Check each room's devices and set its comfort and eco temperatures and schedule. Add every
+   room the heat pump heats: the hub switches space heating off when all of its rooms are warm.
 3. To let the hub drive the flow temperature, turn on **Adaptive control** and **Apply adaptive
    setpoint** (see below). Without them the hub still controls the TRVs and switches space
    heating on and off, and the panel warns that the flow adjustment is not applied.

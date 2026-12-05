@@ -9,7 +9,7 @@ from unittest.mock import patch
 from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_OFF, STATE_ON
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
@@ -284,7 +284,9 @@ async def test_heat_off_and_back_on_keeps_hot_water(
     await setup_entry(hass, entry)
     async_mock_service(hass, "climate", "set_temperature")
     hub = _hub(entry)
-    await hub.async_save_settings({"min_run_min": 0, "min_off_min": 0})
+    await hub.async_save_settings(
+        {"min_run_min": 0, "min_off_min": 0, "heat_off_when_satisfied": True}
+    )
     await _room(hub, comfort_temp=21)
     await hub.async_evaluate()
     assert ("2", "hot_water") in aurora_fake.writes
@@ -294,6 +296,60 @@ async def test_heat_off_and_back_on_keeps_hot_water(
     await hub.async_evaluate()
     assert aurora_fake.writes[-1] == ("2", "heating_and_hot_water")
     assert not hub.flow.heat_off_by_hub
+
+
+async def test_heat_stays_on_at_target_and_switches_off_when_warm(
+    hass: HomeAssistant, aurora_fake: FakeTuya
+) -> None:
+    """Default rule (0.12.1): heating stays on at target; off when warm for the delay or outside."""
+    events: list[Event] = []
+    hass.bus.async_listen("adlar_heatpump_event", events.append)
+    _trv(hass)
+    _sensor(hass, 21.2)
+    entry = make_entry("aurora")
+    await setup_entry(hass, entry)
+    async_mock_service(hass, "climate", "set_temperature")
+    hub = _hub(entry)
+    await hub.async_save_settings({"min_run_min": 0, "min_off_min": 0})
+    await _room(hub, comfort_temp=21)
+    await hub.async_evaluate()
+    assert not hub.flow.heat_off_by_hub
+    assert ("2", "hot_water") not in aurora_fake.writes
+    flow = hub.status()["flow"]
+    assert flow["heat_off_rule"] == "warm"
+    assert flow["warm_since"] is None and flow["heat_off_reason"] is None
+
+    _sensor(hass, 22.0)  # 1 °C above target: warm, but not yet for heat_off_delay_min
+    await hub.async_evaluate()
+    assert not hub.flow.heat_off_by_hub
+    assert hub.status()["flow"]["warm_since"] is not None
+    assert hub.flow.warm_since_ms is not None
+    hub.flow.warm_since_ms -= 30 * 60_000  # warm for the whole delay
+    await hub.async_evaluate()
+    await hass.async_block_till_done()
+    assert aurora_fake.writes[-1] == ("2", "hot_water")
+    flow = hub.status()["flow"]
+    assert flow["heat_off_by_hub"] and flow["heat_off_reason"] == "rooms_warm"
+    assert flow["warm_since"] is None
+    off_events = [e.data for e in events if e.data.get("type") == "hub_heat_off"]
+    assert off_events[-1]["reason"] == "rooms_warm"
+
+    # a room calls: back on (unchanged)
+    _sensor(hass, 19.0)
+    await hub.async_evaluate()
+    assert aurora_fake.writes[-1] == ("2", "heating_and_hot_water")
+    assert hub.status()["flow"]["heat_off_reason"] is None
+
+    # warm outside and no room calling: off without waiting for the delay
+    hub._outdoor_temperature = lambda now: 18.0  # type: ignore[method-assign]
+    _sensor(hass, 21.2)
+    await hub.async_evaluate()
+    assert aurora_fake.writes[-1] == ("2", "hot_water")
+    assert hub.status()["flow"]["heat_off_reason"] == "outdoor_warm"
+
+    # the old rule on request
+    await hub.async_save_settings({"heat_off_when_satisfied": True})
+    assert hub.status()["flow"]["heat_off_rule"] == "satisfied"
 
 
 async def test_websocket_api(hass: HomeAssistant, aurora_fake: FakeTuya, hass_ws_client) -> None:
@@ -523,7 +579,9 @@ async def test_disabling_the_hub_restores_heating_after_min_off(
     await setup_entry(hass, entry)
     async_mock_service(hass, "climate", "set_temperature")
     hub = _hub(entry)
-    await hub.async_save_settings({"min_run_min": 0, "min_off_min": 10})
+    await hub.async_save_settings(
+        {"min_run_min": 0, "min_off_min": 10, "heat_off_when_satisfied": True}
+    )
     await _room(hub, comfort_temp=21)
     await hub.async_evaluate()
     assert hub.flow.heat_off_by_hub

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from custom_components.adlar_heatpump.core.hub.demand import house_demand, weighted_indoor
@@ -327,13 +329,15 @@ def test_flow_modes() -> None:
 
 
 def test_heat_requests_respect_min_run_and_min_off() -> None:
-    settings = HubSettings(min_run_min=20, min_off_min=10)
+    """The rule before 0.12.1 (``heat_off_when_satisfied``): off as soon as no room calls."""
+    settings = HubSettings(min_run_min=20, min_off_min=10, heat_off_when_satisfied=True)
     state = FlowState()
     state.observe_heat(True, "heat", 0)
     idle = [_state(temperature=21.5, calling=False)]
     assert heat_request(state, idle, settings, 10 * MIN, space="heat") is None
     assert heat_wait_reason(state, idle, settings, 10 * MIN, space="heat") == "min_run"
     assert heat_request(state, idle, settings, 20 * MIN, space="heat") == "off"
+    assert state.request_reason == "satisfied" and state.warm_since_ms is None
     # unknown room temperature: never switch off
     assert (
         heat_request(
@@ -347,11 +351,195 @@ def test_heat_requests_respect_min_run_and_min_off() -> None:
     assert heat_request(state, calling, settings, 25 * MIN, space=None) is None
     assert heat_wait_reason(state, calling, settings, 25 * MIN, space=None) == "min_off"
     assert heat_request(state, calling, settings, 30 * MIN, space=None) == "on"
+    assert state.request_reason == "rooms"
     # switched off by the user: the hub does not switch it on
     state.heat_off_by_hub = False
     assert heat_request(state, calling, settings, 90 * MIN, space=None) is None
     # cooling is never touched
     assert heat_request(state, idle, settings, 90 * MIN, space="cool") is None
+
+
+def _running(at_ms: float = 0) -> FlowState:
+    state = FlowState()
+    state.observe_heat(True, "heat", at_ms)
+    return state
+
+
+def test_heat_stays_on_when_rooms_reach_target() -> None:
+    """Default rule (0.12.1): rooms at target (not calling) keep heating on at low power."""
+    settings = HubSettings(min_run_min=20)
+    assert not settings.heat_off_when_satisfied
+    state = _running()
+    at_target = [_state(temperature=21.2, calling=False)]  # below target + 0.5 margin
+    for minute in range(0, 240, 5):
+        assert heat_request(state, at_target, settings, minute * MIN, space="heat") is None
+        assert heat_wait_reason(state, at_target, settings, minute * MIN, space="heat") is None
+    assert state.warm_since_ms is None
+
+
+def test_heat_off_after_delay_with_margin() -> None:
+    """Every room >= target + margin continuously for the delay -> off (``rooms_warm``)."""
+    settings = HubSettings(min_run_min=20, heat_off_margin_c=0.5, heat_off_delay_min=30)
+    state = _running()
+    warm = [
+        _state("r1", temperature=21.5, calling=False),  # exactly target + margin
+        _state("r2", temperature=22.4, calling=False),
+        _state("r3", temperature=None, target=21.0, calling=False),  # unknown: ignored
+        _state("r4", temperature=15.0, target=None, calling=False),  # off: ignored
+    ]
+    assert heat_request(state, warm, settings, 10 * MIN, space="heat") is None
+    assert state.warm_since_ms == 10 * MIN
+    assert heat_request(state, warm, settings, 39 * MIN, space="heat") is None
+    assert heat_request(state, warm, settings, 40 * MIN, space="heat") == "off"
+    assert state.request_reason == "rooms_warm"
+
+
+def test_warm_since_resets_when_a_room_cools() -> None:
+    settings = HubSettings(min_run_min=0, heat_off_delay_min=30)
+    state = _running()
+    warm = [
+        _state("r1", temperature=21.6, calling=False),
+        _state("r2", temperature=21.8, calling=False),
+    ]
+    almost = [
+        _state("r1", temperature=21.4, calling=False),
+        _state("r2", temperature=21.8, calling=False),
+    ]
+    assert heat_request(state, warm, settings, 0, space="heat") is None
+    assert state.warm_since_ms == 0
+    assert heat_request(state, almost, settings, 20 * MIN, space="heat") is None
+    assert state.warm_since_ms is None
+    assert heat_request(state, warm, settings, 25 * MIN, space="heat") is None
+    assert state.warm_since_ms == 25 * MIN
+    assert heat_request(state, warm, settings, 54 * MIN, space="heat") is None
+    assert heat_request(state, warm, settings, 55 * MIN, space="heat") == "off"
+    # a calling room also breaks the warm period
+    state = _running()
+    heat_request(state, warm, settings, 0, space="heat")
+    heat_request(state, [*warm, _state("r3", calling=True)], settings, 10 * MIN, space="heat")
+    assert state.warm_since_ms is None
+    # no room with a known temperature: never warm
+    state = _running()
+    unknown = [_state(temperature=None, calling=False)]
+    assert heat_request(state, unknown, settings, 0, space="heat") is None
+    assert heat_request(state, unknown, settings, 120 * MIN, space="heat") is None
+    assert state.warm_since_ms is None
+
+
+def test_heat_off_when_warm_outside() -> None:
+    """Outdoor >= heat_off_outdoor_c and no room calling -> off at once (``outdoor_warm``)."""
+    settings = HubSettings(min_run_min=20, heat_off_outdoor_c=16.0)
+    state = _running()
+    idle = [_state(temperature=21.0, calling=False)]
+    assert heat_request(state, idle, settings, 25 * MIN, space="heat", outdoor=15.9) is None
+    assert heat_request(state, idle, settings, 25 * MIN, space="heat", outdoor=None) is None
+    calling = [_state(temperature=20.0, calling=True)]
+    assert heat_request(state, calling, settings, 25 * MIN, space="heat", outdoor=18.0) is None
+    assert heat_request(state, idle, settings, 25 * MIN, space="heat", outdoor=16.0) == "off"
+    assert state.request_reason == "outdoor_warm"
+
+
+def test_warm_outside_does_not_block_price_boost() -> None:
+    """A cheap-hour price boost (0.12.0) keeps heating on although it is warm outside."""
+    settings = HubSettings(min_run_min=0, heat_off_delay_min=30)
+    state = _running()
+    boosted = [replace(_state(temperature=21.3, target=21.5, calling=False), price_adjust_c=0.5)]
+    for minute in (0, 30, 60):
+        assert (
+            heat_request(state, boosted, settings, minute * MIN, space="heat", outdoor=20.0) is None
+        )
+        assert (
+            heat_wait_reason(state, boosted, settings, minute * MIN, space="heat", outdoor=20.0)
+            is None
+        )
+    # a comfort dip (negative adjustment) does not hold heating on
+    dipped = [replace(_state(temperature=21.3, target=21.0, calling=False), price_adjust_c=-0.5)]
+    assert heat_request(state, dipped, settings, 90 * MIN, space="heat", outdoor=20.0) == "off"
+    assert state.request_reason == "outdoor_warm"
+    # warm by the margin above the boosted target: off after the delay
+    state = _running()
+    warm = [replace(_state(temperature=22.0, target=21.5, calling=False), price_adjust_c=0.5)]
+    assert heat_request(state, warm, settings, 0, space="heat", outdoor=20.0) is None
+    assert heat_request(state, warm, settings, 30 * MIN, space="heat", outdoor=20.0) == "off"
+    assert state.request_reason == "rooms_warm"
+
+
+def test_new_rule_respects_min_run() -> None:
+    settings = HubSettings(min_run_min=60, heat_off_delay_min=5)
+    state = _running()
+    warm = [_state(temperature=22.0, calling=False)]
+    assert heat_request(state, warm, settings, 0, space="heat", outdoor=20.0) is None
+    assert heat_request(state, warm, settings, 30 * MIN, space="heat", outdoor=20.0) is None
+    assert heat_wait_reason(state, warm, settings, 30 * MIN, space="heat", outdoor=20.0) == (
+        "min_run"
+    )
+    assert heat_request(state, warm, settings, 60 * MIN, space="heat", outdoor=20.0) == "off"
+
+
+def test_no_heated_room_switches_off_after_delay() -> None:
+    settings = HubSettings(min_run_min=0, heat_off_delay_min=30)
+    state = _running()
+    all_off = [_state(temperature=19.0, target=None, calling=False)]
+    assert heat_request(state, all_off, settings, 0, space="heat") is None
+    assert heat_request(state, all_off, settings, 30 * MIN, space="heat") == "off"
+    assert state.request_reason == "rooms_off"
+
+
+def test_heat_on_path_unchanged_under_new_rule() -> None:
+    settings = HubSettings(min_off_min=10)
+    state = FlowState(heat_running=False, heat_changed_ms=0, heat_off_by_hub=True)
+    calling = [_state()]
+    idle = [_state(temperature=21.0, calling=False)]
+    assert heat_request(state, idle, settings, 30 * MIN, space=None) is None
+    assert heat_request(state, calling, settings, 5 * MIN, space=None) is None
+    assert heat_wait_reason(state, calling, settings, 5 * MIN, space=None) == "min_off"
+    assert heat_request(state, calling, settings, 10 * MIN, space=None) == "on"
+    assert state.warm_since_ms is None
+    state.heat_off_by_hub = False  # switched off by the user
+    assert heat_request(state, calling, settings, 90 * MIN, space=None) is None
+    # cooling: never touched, warm period not tracked
+    running = _running()
+    warm = [_state(temperature=23.0, calling=False)]
+    assert heat_request(running, warm, settings, 0, space="cool", outdoor=25.0) is None
+    assert running.warm_since_ms is None
+
+
+def test_heat_off_settings_validation_and_off_reason_roundtrip() -> None:
+    settings = HubSettings()
+    assert (
+        settings.heat_off_when_satisfied,
+        settings.heat_off_margin_c,
+        settings.heat_off_delay_min,
+        settings.heat_off_outdoor_c,
+    ) == (False, 0.5, 30, 16.0)
+    merged = settings.merged(
+        {
+            "heat_off_when_satisfied": True,
+            "heat_off_margin_c": 1.0,
+            "heat_off_delay_min": 60,
+            "heat_off_outdoor_c": 18,
+        }
+    )
+    assert merged.heat_off_when_satisfied and merged.heat_off_outdoor_c == 18.0
+    for bad in (
+        {"heat_off_when_satisfied": "yes"},
+        {"heat_off_margin_c": 0.1},
+        {"heat_off_margin_c": 2.5},
+        {"heat_off_delay_min": 4},
+        {"heat_off_delay_min": 241},
+        {"heat_off_delay_min": 30.5},
+        {"heat_off_outdoor_c": 9},
+        {"heat_off_outdoor_c": 26},
+    ):
+        with pytest.raises(HubValidationError):
+            settings.merged(bad)
+    restored = HubSettings.from_dict({"heat_off_margin_c": 9, "heat_off_delay_min": 45})
+    assert restored.heat_off_margin_c == 0.5 and restored.heat_off_delay_min == 45
+    flow = FlowState(heat_off_by_hub=True, off_reason="rooms_warm", warm_since_ms=5)
+    data = flow.to_dict()
+    assert data["off_reason"] == "rooms_warm" and "warm_since_ms" not in data
+    assert FlowState.from_dict(data).off_reason == "rooms_warm"
+    assert FlowState.from_dict({**data, "off_reason": "bogus"}).off_reason is None
 
 
 def test_observe_heat_clears_hub_flag_when_running() -> None:
