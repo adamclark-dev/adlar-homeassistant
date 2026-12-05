@@ -33,6 +33,20 @@ replace the indoor temperature source and the desired indoor temperature for ada
 an additive input of the adaptive cycle (``CycleInputs.hub_offset``). The hub never writes the
 setpoint itself: the adaptive cycle stays the only setpoint writer (``apply_setpoint`` on).
 ``set_hub_input(None)`` restores the configured indoor source and the desired-indoor number.
+
+Self-tuning heating curve (0.10.0, :mod:`..core.adaptive.curve_autotune`): every adaptive cycle
+gets ``autotune_eligible`` (space heating on, not switched off by the hub, no defrost, no hub
+price adjustment of a room) and the longest time a heated room was too cold on the previous
+local day (comfort guard). A tuned curve comes back as ``CycleResult.settings_updates`` and is
+written to the entry options like the fixed-curve prefill (no reload). The state Store is
+version 1.2 (``curve_autotune`` in the adaptive state).
+
+Daily statistics (0.10.0, :mod:`..core.report.daily_stats`, every profile): sampled once a
+minute into the Store ``adlar_heatpump.<entry_id>.stats`` (60 days, saved every 10 minutes and
+on stop): energy, heat, cost per price level (the hub's price levels of :attr:`hour_prices`),
+temperatures, defrost minutes, compressor starts (the heating hub's cycle tracker when present,
+else the compressor DP), room comfort (the hub's rooms) and hot water cycles (Fjord). The
+weekly report (:mod:`..hub.report`) reads them; ``report_last_sent_ms`` is kept there too.
 """
 
 from __future__ import annotations
@@ -90,9 +104,19 @@ from ..core.energy.energy_tracker import EnergyTracker
 from ..core.energy.hot_water_cop import CycleOutcome, HotWaterCopTracker
 from ..core.energy.measured_power import InternalPowerReading
 from ..core.forecast.weather_advice import WeatherAdvisor, WeatherForecast, is_location_user_set
+from ..core.hub.price import classify_hours, level_at
+from ..core.report.daily_stats import (
+    HOUSE,
+    DailyStats,
+    RoomSample,
+    StatsSample,
+    day_start_ms,
+    local_date,
+)
 from ..core.report.performance_report import generate_report
 from ..core.util.jscompat import js_round
 from ..core.util.time_format import format_hour_minute, next_local_time
+from ..entity import mode_state
 from ..profiles import Profile
 from ..profiles.base import parse_bool
 from .const import (
@@ -142,6 +166,10 @@ from .const import (
     SOURCE_SOLAR_POWER,
     SOURCE_SOLAR_RADIATION,
     SOURCE_WIND,
+    STATS_INTERVAL,
+    STATS_SAVE_DELAY,
+    STATS_STORE_VERSION,
+    STORE_MINOR_VERSION,
     STORE_VERSION,
     VALUE_KINDS,
     core_text,
@@ -149,6 +177,8 @@ from .const import (
     history_store_key,
     parse_power_thresholds,
     smart_store_key,
+    source_option,
+    stats_store_key,
 )
 from .price_source import (
     hourly_prices_from_state,
@@ -198,6 +228,11 @@ HW_HEATER_ENERGY = "heater_energy"
 # compressor states that belong to a heating cycle (a defrost interrupts, it does not end it)
 HW_COMPRESSOR_HEATING = frozenset({"active", "df"})
 
+# space components of the mode that count as heating (self-tuning curve eligibility)
+HEATING_SPACES = frozenset({"heat", "floor_heat"})
+# the hub's cycle tracker keeps 48 h: yesterday's runs are complete for the first hours of today
+CYCLES_YESTERDAY_MS = 36 * 3_600_000
+
 # COP method -> SCOP method (device.ts addCOPMeasurementToSCOP)
 _SCOP_METHOD = {"power_estimation": "power_module", "insufficient_data": "temperature_difference"}
 
@@ -219,6 +254,30 @@ class HistoryStore(Store[dict[str, Any]]):
         self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
     ) -> dict[str, Any]:
         return migrate_history(old_major_version, old_data)
+
+
+def migrate_smart_state(
+    old_major_version: int, old_minor_version: int, data: dict[str, Any]
+) -> dict[str, Any]:
+    """Migrate the smart state Store to version 1.2.
+
+    1.1 -> 1.2 (0.10.0): the adaptive state gets an empty self-tuning curve state.
+    """
+    result = dict(data) if isinstance(data, Mapping) else {}
+    if old_major_version == 1 and old_minor_version < 2:
+        adaptive = result.get("adaptive")
+        if isinstance(adaptive, Mapping):
+            result["adaptive"] = {"curve_autotune": {}, **adaptive}
+    return result
+
+
+class SmartStore(Store[dict[str, Any]]):
+    """Smart state Store with the 1.1 -> 1.2 (0.10.0) migration."""
+
+    async def _async_migrate_func(
+        self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
+    ) -> dict[str, Any]:
+        return migrate_smart_state(old_major_version, old_minor_version, old_data)
 
 
 class CompressorRuntime:
@@ -278,9 +337,16 @@ class SmartManager:
         self.adaptive_started = False
         self.cop_diagnostic: COPDiagnostic | None = None
         self.last_report: dict[str, Any] | None = None
-        self._store: Store[dict[str, Any]] = Store(
-            hass, STORE_VERSION, smart_store_key(entry.entry_id)
+        self._store: Store[dict[str, Any]] = SmartStore(
+            hass, STORE_VERSION, smart_store_key(entry.entry_id), minor_version=STORE_MINOR_VERSION
         )
+        self._stats_store: Store[dict[str, Any]] = Store(
+            hass, STATS_STORE_VERSION, stats_store_key(entry.entry_id)
+        )
+        self.stats = DailyStats()
+        self.report_last_sent_ms: float | None = None
+        # last_reset of the daily cost sensor: moves with the daily reset (never before it)
+        self.daily_reset_at: datetime = dt_util.start_of_local_day()
         self._history_store: Store[dict[str, Any]] = HistoryStore(
             hass, HISTORY_STORE_VERSION, history_store_key(entry.entry_id)
         )
@@ -548,6 +614,21 @@ class SmartManager:
     def _schedule_history_save(self) -> None:
         self._history_store.async_delay_save(self._history_to_save, HISTORY_SAVE_DELAY)
 
+    def _stats_to_save(self) -> dict[str, Any]:
+        return {
+            "stats": self.stats.to_dict(),
+            "report": {"last_sent_ms": self.report_last_sent_ms},
+        }
+
+    @callback
+    def _schedule_stats_save(self) -> None:
+        self._stats_store.async_delay_save(self._stats_to_save, STATS_SAVE_DELAY)
+
+    async def async_mark_report_sent(self, sent_ms: float) -> None:
+        """Remember the delivery of the weekly report (saved now: a restart never resends it)."""
+        self.report_last_sent_ms = sent_ms
+        await self._stats_store.async_save(self._stats_to_save())
+
     def _restore_history(self, data: Mapping[str, Any], now_ms: float) -> None:
         if isinstance(rolling := data.get("rolling_cop"), Mapping):
             self.rolling.import_data(rolling, now_ms)
@@ -627,6 +708,12 @@ class SmartManager:
         data = await self._store.async_load() or {}
         self._restore(data, now_ms)
         self._restore_history(await self._history_store.async_load() or {}, now_ms)
+        stats_data = await self._stats_store.async_load() or {}
+        self.stats = DailyStats.from_dict(stats_data.get("stats"))
+        report = stats_data.get("report")
+        self.report_last_sent_ms = (
+            _num(report.get("last_sent_ms")) if isinstance(report, Mapping) else None
+        )
         self._apply_setting_changes(data.get("settings"))
 
         if self.controller is not None:
@@ -693,11 +780,13 @@ class SmartManager:
         self._check_heating_curve()  # not started any more: removes the repair issue
         await self._store.async_save(self._data_to_save())
         await self._history_store.async_save(self._history_to_save())
+        await self._stats_store.async_save(self._stats_to_save())
 
     async def async_remove_store(self) -> None:
-        """Delete the persisted state and history (entry removed)."""
+        """Delete the persisted state, history and statistics (entry removed)."""
         await self._store.async_remove()
         await self._history_store.async_remove()
+        await self._stats_store.async_remove()
 
     def _load_standalone_price_settings(self) -> None:
         """Price mode and financial components for the cost of non-adaptive profiles."""
@@ -732,6 +821,7 @@ class SmartManager:
     def _start_timers(self) -> None:
         g = self.groups
         self._track_interval(self._energy_tick, ENERGY_TICK)
+        self._track_interval(self._stats_tick, STATS_INTERVAL)
         self._unsubs.append(
             async_track_time_change(self.hass, self._midnight, hour=0, minute=0, second=0)
         )
@@ -1040,6 +1130,8 @@ class SmartManager:
                 self._handle_defrost(bool(parse_bool(received[33])), now_ms)
             if 15 in received:
                 self._handle_fault(received[15])
+            if 27 in received:
+                self.stats.compressor(now_ms, self.tz, parse_bool(received[27]))
             if 4 in update.changed and self.controller is not None:
                 setpoint = _num(self.coordinator.get_value("target_temperature"))
                 if setpoint is not None:
@@ -1082,6 +1174,9 @@ class SmartManager:
         for outcome in outcomes:
             if outcome.cycle is not None:
                 cycle = outcome.cycle
+                self.stats.add_hot_water_cycle(
+                    cycle.end_ms, self.tz, cycle.heat_kwh, cycle.electricity_kwh
+                )
                 _LOGGER.debug(
                     "Hot water cycle: COP %.2f (%.2f kWh heat, %.3f kWh electricity, +%.0f K)",
                     cycle.cop,
@@ -1130,6 +1225,7 @@ class SmartManager:
                     self.controller.on_defrost_complete(outdoor, duration, humidity, now_ms=now_ms)
                 self._defrost_start = None
                 self.defrost.record(duration, now_ms)
+                self.stats.add_defrost(now_ms, self.tz, duration / 60)
                 self._publish_defrost(now_ms)
                 self._schedule_save()
         self._last_defrost = current
@@ -1167,6 +1263,7 @@ class SmartManager:
     def _midnight(self, _now: datetime) -> None:
         now_ms = _now_ms()
         self._fire_core_events(self.tracker.reset_daily(now_ms))
+        self.daily_reset_at = dt_util.start_of_local_day()
         self._publish_energy()
         self._notify()
         self._schedule_save()
@@ -1175,6 +1272,153 @@ class SmartManager:
     def _defrost_tick(self, _now: datetime) -> None:
         self._publish_defrost(_now_ms())
         self._notify()
+
+    # ---- daily statistics (weekly report, 0.10.0)
+
+    def _hub(self) -> Any:
+        """Return the heating hub of this entry (None without one)."""
+        return getattr(self.entry.runtime_data, "hub", None)
+
+    def _room_samples(self) -> list[RoomSample]:
+        """Heated rooms of the hub and the indoor temperature adaptive control uses."""
+        rooms: list[RoomSample] = []
+        hub = self._hub()
+        if hub is not None and hub.config.enabled:
+            names = {room.id: room.name for room in hub.config.rooms}
+            rooms.extend(
+                RoomSample(state.room_id, names[state.room_id], state.temperature, state.target)
+                for state in hub.room_states
+                if state.room_id in names
+            )
+        if self.full and self.adaptive_enabled:
+            indoor = self.indoor_temperature()
+            rooms.append(RoomSample(HOUSE, "House", indoor, self.effective_desired_indoor))
+        return rooms
+
+    # ---- daily energy: which source is real (0.10.0 fix)
+
+    @property
+    def external_power_configured(self) -> bool:
+        """An external power meter is configured (the *External energy* sensors measure it)."""
+        return bool(self.settings.get(source_option(SOURCE_POWER)))
+
+    def daily_energy_keys(self) -> tuple[str, ...]:
+        """Sensor keys of the daily energy, best first (the panel takes the first that exists).
+
+        The *External energy today* sensor only counts an external power meter: it leads when
+        one is configured and is left out otherwise (it would stay 0). Then the device's own
+        counters: the Aurora's daily energy (DPS 18) and the Fjord's interval-energy total (a
+        ``total_increasing`` sensor: the panel takes each day's change from its statistics).
+        """
+        device: list[str] = []
+        if self.profile.find("energy_today") is not None:
+            device.append("energy_today")
+        if self.profile.energy_total_key:
+            device.append(self.profile.energy_total_key)
+        if self.external_power_configured:
+            return ("external_energy_daily", *device)
+        return tuple(device)
+
+    def energy_today_kwh(self, now_ms: float | None = None) -> float | None:
+        """Electricity used today (kWh) from the same source as :meth:`daily_energy_keys`."""
+        if self.external_power_configured:
+            return _num(self.values.get("external_energy_daily"))
+        if self.profile.find("energy_today") is not None:
+            return _num(self.coordinator.get_value("energy_today"))
+        day = self.stats.get(local_date(_now_ms() if now_ms is None else now_ms, self.tz))
+        return round(day.electricity_kwh, 3) if day is not None else None
+
+    def _stats_energy(self) -> tuple[float | None, str]:
+        """(counter kWh, source) for the daily statistics; the source never mixes counters."""
+        if self.interval_cost:
+            total = self.coordinator.interval_energy_total(self.profile.energy_total_key or "")
+            return total, "interval"
+        if not self.external_power_configured and self.profile.find("energy_today") is not None:
+            # the device's own daily counter (resets at midnight; DailyStats handles the reset)
+            return _num(self.coordinator.get_value("energy_today")), "device_daily"
+        return self.tracker.cumulative_energy_kwh, "measured"
+
+    def _stats_sample(self, now_ms: float) -> StatsSample:
+        get = self.coordinator.get_value
+        po = self.price_optimizer
+        price = po.get_effective_price(now_ms=now_ms) if po.get_current_price(now_ms) else None
+        level = level_at(classify_hours(self.hour_prices, self.tz), now_ms)
+        energy, energy_source = self._stats_energy()
+        heater = (
+            self.coordinator.interval_energy_total(HW_HEATER_ENERGY)
+            if self.hot_water_cop is not None
+            else None
+        )
+        running = parse_bool(self.coordinator.get_raw(27)) if self.full else None
+        integral = None
+        if (
+            self.controller is not None
+            and self.adaptive_enabled
+            and self.controller.state.last_control_mode == "positional"
+        ):
+            integral = self.controller.positional_pi.get_integral()
+        return StatsSample(
+            energy_kwh=energy,
+            energy_source=energy_source,
+            cop=_num(self.values.get("cop")) if running else None,
+            price=price,
+            price_level=level,
+            outdoor=self.outdoor_with_fallback(now_ms),
+            flow=_num(get("outlet_temperature")) if self.full else None,
+            return_temp=_num(get("inlet_temperature")) if self.full else None,
+            running=running,
+            integral=integral,
+            rooms=self._room_samples(),
+            heater_kwh=heater,
+        )
+
+    def _cycles_from_hub(self, now_ms: float) -> None:
+        """Compressor starts / runs of today (and yesterday early on) from the hub tracker."""
+        hub = self._hub()
+        cycling = getattr(hub, "cycling", None) if hub is not None else None
+        if cycling is None:
+            return
+        today = local_date(now_ms, self.tz)
+        for day in (today - timedelta(days=1), today):
+            start = day_start_ms(day, self.tz)
+            if day != today and now_ms - start > CYCLES_YESTERDAY_MS:
+                continue
+            end = day_start_ms(day + timedelta(days=1), self.tz)
+            self.stats.set_cycles(
+                day, cycling.starts_between(start, end), cycling.runs_between(start, end)
+            )
+
+    @callback
+    def _stats_tick(self, _now: datetime | None = None) -> None:
+        now_ms = _now_ms()
+        try:
+            self.stats.sample(now_ms, self.tz, self._stats_sample(now_ms))
+            self._cycles_from_hub(now_ms)
+        except Exception:
+            _LOGGER.exception("%s: recording the daily statistics failed", self.entry.title)
+            return
+        self._schedule_stats_save()
+
+    def cold_minutes_last_day(self, now_ms: float) -> float | None:
+        """Longest time a heated room was > 0.5 °C below target on the previous local day."""
+        day = self.stats.get(local_date(now_ms, self.tz) - timedelta(days=1))
+        return day.max_cold_minutes() if day is not None else None
+
+    def _autotune_eligible(self) -> bool:
+        """Space heating runs with the compressor allowed and no price shift (self-tuning)."""
+        climate = self.profile.climate
+        if climate is None or not self.coordinator.connected or self._defrosting():
+            return False
+        power, comp = mode_state(self.coordinator, climate.mode, climate.power_dp)
+        if not power or comp is None or comp.space not in HEATING_SPACES:
+            return False
+        hub = self._hub()
+        if hub is not None:
+            if getattr(getattr(hub, "flow", None), "heat_off_by_hub", False):
+                return False
+            if any(state.price_adjust_c for state in hub.room_states if state.heated):
+                return False
+        return True
 
     # ---- COP
 
@@ -1535,6 +1779,8 @@ class SmartManager:
             forecast_advice=advice,  # type: ignore[arg-type]
             forecast_cop_correction_pct=correction,
             hub_offset=self.hub_input.flow_offset if self.hub_input is not None else 0.0,
+            autotune_eligible=self._autotune_eligible(),
+            cold_minutes_last_day=self.cold_minutes_last_day(now_ms),
         )
 
     async def _async_adaptive_cycle(self, _now: datetime | None = None) -> None:
@@ -1573,6 +1819,14 @@ class SmartManager:
             attrs["diagnostics"] = result.diagnostics
         for event in result.events:
             self._fire_event(event.type, event.tokens)
+        if result.settings_updates:
+            # self-tuned heating curve: keep the options in step (like the fixed-curve prefill)
+            self.settings.update(result.settings_updates)
+            self._write_options(result.settings_updates)
+        if self.controller is not None:
+            self.attrs.setdefault("adaptive_diagnostics", {})["curve_autotune"] = (
+                self.controller.autotune_status(_now_ms())
+            )
         for key in result.notifications:
             persistent_notification.async_create(
                 self.hass,
@@ -2053,6 +2307,9 @@ class SmartManager:
             "rolling_cop_points": self.rolling.total_points,
             "cop_diagnostic": self.cop_diagnostic.to_dict() if self.cop_diagnostic else None,
             "adaptive_state": self.controller.state.to_dict() if self.controller else None,
+            "curve_autotune": self.controller.autotune_status(now_ms) if self.controller else None,
+            "stats_days": len(self.stats.days),
+            "report_last_sent_ms": self.report_last_sent_ms,
             "building_samples": self.sampler.learner.sample_count if self.sampler else None,
             "forecast_received_at": self.advisor.forecast.received_at
             if self.advisor.forecast

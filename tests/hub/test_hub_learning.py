@@ -127,7 +127,7 @@ async def test_store_migration_v2_to_v3(
     assert hub.runtime("r1").last_on_mode == "auto"
     await hub.async_stop()
     stored = hass_storage[key]
-    assert stored["version"] == 4
+    assert stored["version"] == 5
     assert stored["data"]["rooms"]["r1"]["learning"] == {"samples": []}
     assert stored["data"]["rooms"]["r1"]["accuracy"] == []
 

@@ -15,6 +15,9 @@ one room or, without ``room_id``, every room).
 ``auto_rooms_disabled`` while *auto rooms* is off) and ``areas/exclude`` (admin; mark an area
 *Don't manage*, deleting its area-following room, or manage it again). ``room/save`` accepts
 ``follow_area`` (the room's devices then come from its area).
+
+0.10.0: ``report`` (read only, no admin needed; ``weeks_back`` 0..7) returns the weekly report
+(:mod:`.report`); error ``not_supported`` without smart features.
 """
 
 from __future__ import annotations
@@ -38,7 +41,9 @@ from ..core.hub.model import (
     ROOM_TEMP_MAX,
     ROOM_TEMP_MIN,
 )
+from ..core.report.weekly import MAX_WEEKS_BACK
 from .const import STATUS_THROTTLE
+from .report import build_report
 
 if TYPE_CHECKING:
     from .manager import HubManager
@@ -480,6 +485,30 @@ def ws_subscribe(
     send()
 
 
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/report",
+        probatio.Required("entry_id"): str,
+        probatio.Optional("weeks_back", default=0): probatio.All(
+            int, probatio.Range(min=0, max=MAX_WEEKS_BACK)
+        ),
+    }
+)
+@callback
+def ws_report(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Weekly report (this week or ``weeks_back`` weeks ago, compared with the week before)."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    if hub.smart is None:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_SUPPORTED, "No smart features for this heat pump"
+        )
+        return
+    connection.send_result(msg["id"], build_report(hub, msg["weeks_back"]))
+
+
 HANDLERS: tuple[Handler, ...] = (
     ws_entries,
     ws_config_get,
@@ -497,6 +526,7 @@ HANDLERS: tuple[Handler, ...] = (
     ws_areas_sync,
     ws_areas_exclude,
     ws_subscribe,
+    ws_report,
 )
 
 

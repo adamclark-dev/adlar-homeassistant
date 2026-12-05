@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from .const import STORE_VERSION, history_store_key, smart_store_key
+from .const import STORE_VERSION, history_store_key, smart_store_key, stats_store_key
 
 if TYPE_CHECKING:
     from .. import AdlarConfigEntry
@@ -43,8 +43,8 @@ async def async_setup_smart(hass: HomeAssistant, entry: AdlarConfigEntry) -> Sma
 
 
 async def async_remove_smart_store(hass: HomeAssistant, entry_id: str) -> None:
-    """Delete the smart-features Stores (state and COP history) of a removed entry."""
-    for key in (smart_store_key(entry_id), history_store_key(entry_id)):
+    """Delete the smart-features Stores (state, COP history, statistics) of a removed entry."""
+    for key in (smart_store_key(entry_id), history_store_key(entry_id), stats_store_key(entry_id)):
         store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, key)
         await store.async_remove()
 

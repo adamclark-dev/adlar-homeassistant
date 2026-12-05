@@ -245,6 +245,7 @@
               "adaptive_curve_fixed": "Einmalig in die App-Kurve übernehmen",
               "adaptive_curve_at_minus15": "App-Kurve: Wasser bei −15 °C außen",
               "adaptive_curve_at_plus15": "App-Kurve: Wasser bei +15 °C außen",
+              "adaptive_curve_autotune": "Selbstlernende Heizkurve",
               "adaptive_pos_kp": "Kp: Grad Wasser pro Grad innen (K/K)",
               "adaptive_pos_ti": "Ti: Nachstellzeit (Stunden)",
               "adaptive_pi_kp": "Kp: Proportionalverstärkung",
@@ -267,6 +268,7 @@
               "adaptive_curve_fixed": "Übernimmt einmalig eine feste Heizkurve der Wärmepumpe (H1–H8, L1–L8) in die zwei Werte der App-Kurve. Danach springt dies auf '—' zurück; öffne die Optionen erneut, um die neuen Werte zu sehen.",
               "adaptive_curve_at_minus15": "Die App-Kurve ist eine Gerade durch diesen Wert und den bei +15 °C. Wird bei der Wahl Heizkörper (50) oder Fußbodenheizung (35) ausgefüllt, solange du den Wert nicht selbst geändert hast. Zu kalt bei Frost: 1–2 °C höher. Bereich 20–65 °C. Standard: 45 °C.",
               "adaptive_curve_at_plus15": "Wird bei der Wahl Heizkörper (35) oder Fußbodenheizung (27) ausgefüllt, solange du den Wert nicht selbst geändert hast. Zu kalt bei mildem Wetter: 1–2 °C höher. Bereich 15–50 °C. Standard: 30 °C.",
+              "adaptive_curve_autotune": "Nur in den positionellen Modi mit der App-Kurve. Einmal pro Tag (kurz nach Mitternacht) wird die App-Kurve anhand dessen angepasst, was die adaptive Regelung korrigieren musste: höchstens 1 °C pro Punkt und Tag, und nie abgesenkt nach einem Tag, an dem ein Raum länger als eine Stunde zu kalt war. Änderungen stehen im adaptiven Status und lösen das Ereignis heating_curve_tuned aus. Standard: aus.",
               "adaptive_pos_kp": "Um so viele Grad steigt die Empfehlung pro Grad, das es innen zu kalt ist. Höher reagiert schneller, aber unruhiger. Heizkörper und Fußbodenheizung verwenden fest 3. Bereich 1–8. Standard: 3.",
               "adaptive_pos_ti": "Wie schnell eine bleibende Abweichung innen ausgeglichen wird; kürzer ist schneller. Heizkörper verwenden 3 Stunden, Fußbodenheizung 6 Stunden. Bereich 1–12. Standard: 3.",
               "adaptive_pi_kp": "Wie stark die Empfehlung auf eine Abweichung innen reagiert. Höher reagiert schneller, mit dem Risiko des Überschwingens. Ändere dies nur, wenn du PI-Regelung kennst. Bereich 0,5–10. Standard: 5,0.",
@@ -1200,11 +1202,32 @@
               "valve_open": "Ein Ventil ist ganz offen",
               "valves_throttled": "Ventile drosseln",
               "min_run": "Mindestlaufzeit",
-              "min_off": "Mindeststillstandszeit"
+              "min_off": "Mindeststillstandszeit",
+              "cycle_guard": "Taktschutz"
             }
           },
           "next_step_at": {
             "name": "Nächster Schritt"
+          }
+        }
+      },
+      "hub_compressor_starts": {
+        "name": "Kompressorstarts (24 h)",
+        "state_attributes": {
+          "starts_2h": {
+            "name": "Starts (2 h)"
+          },
+          "median_run_min": {
+            "name": "Mediane Laufzeit"
+          },
+          "median_off_min": {
+            "name": "Mediane Stillstandszeit"
+          },
+          "guard_active": {
+            "name": "Taktschutz aktiv"
+          },
+          "guard_until": {
+            "name": "Taktschutz bis"
           }
         }
       },

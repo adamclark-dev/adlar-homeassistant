@@ -23,6 +23,16 @@ Deviations from the TS service:
   control adds the offset itself to the final adjustment (it is relative to the basis), classic
   control adds the change of the offset since the previous cycle (its accumulator is relative to
   the current setpoint, so adding the full offset every cycle would compound). 0 = TS behaviour.
+- Added (0.10.0, no TS original): the self-tuning app curve (:mod:`.curve_autotune`). In the
+  positional modes with the app curve as basis, every cycle with ``CycleInputs.autotune_eligible``
+  (set by the caller: heating with the compressor allowed, no defrost / DHW, no hub price
+  adjustment), no coast, no price/COP room-target shift and no hub flow offset records the
+  integral and the outdoor temperature. The first cycle of a new local day evaluates the buffer
+  when ``adaptive_curve_autotune`` is on; a change is returned in
+  ``CycleResult.settings_updates`` (the caller writes it to the options), the integral is shifted
+  by the curve change (bumpless) and event ``heating_curve_tuned`` is returned. The curve is
+  never lowered when ``CycleInputs.cold_minutes_last_day`` exceeds an hour (comfort guard).
+  Changing the curve, the curve source or the control mode by hand clears the recorded samples.
 """
 
 from __future__ import annotations
@@ -46,6 +56,7 @@ from ..util.jscompat import (
     js_to_fixed,
 )
 from ..util.time_format import epoch_ms, format_hour_minute, from_epoch_ms, start_of_local_day
+from .curve_autotune import CurveAutotune
 from .defrost_learner import DefrostLearner
 from .heating_controller import ControllerAction, HeatingController
 from .positional_pi import (
@@ -106,6 +117,10 @@ BUILDING_PROFILE_CU: dict[str, tuple[float, float]] = {
 }
 
 DEFAULT_PRIORITIES = {"comfort": 0.60, "efficiency": 0.25, "cost": 0.15, "thermal": 0.20}
+
+# self-tuning curve (0.10.0): never lower the curve after a day with a room this long too cold
+AUTOTUNE_COMFORT_GUARD_MIN = 60.0
+AUTOTUNE_SHIFT_EPSILON = 0.01  # °C: a room-target shift below this counts as none
 
 
 class ForecastAdvice(TypedDict):
@@ -182,6 +197,10 @@ class CycleInputs:
     forecast_advice: ForecastAdvice | None = None
     forecast_cop_correction_pct: float | None = None
     hub_offset: float = 0.0  # heating hub flow adjustment (°C, cumulative; 0.6.0 addition)
+    # self-tuning curve (0.10.0): the caller's conditions for recording the integral, and the
+    # longest time (min) a heated room was > 0.5 °C below target on the last completed day
+    autotune_eligible: bool = False
+    cold_minutes_last_day: float | None = None
 
 
 @dataclass(slots=True)
@@ -204,6 +223,7 @@ class CycleResult:
     capability_writes: list[tuple[str, Any]] = field(default_factory=list)
     events: list[AdaptiveEvent] = field(default_factory=list)
     notifications: list[str] = field(default_factory=list)  # translation keys
+    settings_updates: dict[str, Any] = field(default_factory=dict)  # options to write (0.10.0)
 
     @property
     def capability_values(self) -> dict[str, Any]:
@@ -331,6 +351,7 @@ class AdaptiveController:
         self.decision_maker = WeightedDecisionMaker(DEFAULT_PRIORITIES)
         self.wind = WindCorrection()
         self.defrost_learner = DefrostLearner()
+        self.autotune = CurveAutotune()
 
     # ================================================================== persistence
     def to_dict(self) -> dict[str, Any]:
@@ -343,6 +364,7 @@ class AdaptiveController:
             "price_optimizer": self.price_optimizer.to_dict(),
             "wind": self.wind.to_dict(),
             "defrost_learner": self.defrost_learner.get_state(),
+            "curve_autotune": self.autotune.to_dict(),
         }
 
     def restore(
@@ -369,6 +391,7 @@ class AdaptiveController:
             self.wind = WindCorrection.from_dict(data["wind"])
         if data.get("defrost_learner"):
             self.defrost_learner.restore_state(data["defrost_learner"])
+        self.autotune = CurveAutotune.from_dict(data.get("curve_autotune"))
 
     # ================================================================== settings
     def _setting(self, key: str, default: Any) -> Any:
@@ -515,6 +538,14 @@ class AdaptiveController:
             if "adaptive_curve_fixed" in changed
             else None
         )
+        if changed & {
+            "adaptive_curve_fixed",
+            "adaptive_curve_at_minus15",
+            "adaptive_curve_at_plus15",
+            "adaptive_curve_source",
+            "adaptive_control_mode",
+        }:
+            self.autotune.reset_samples()  # recorded deviations belong to the old curve
         if fixed_curve:
             self.state.curve_user_set = True
             updates = {
@@ -839,6 +870,7 @@ class AdaptiveController:
         self._writes = result.capability_writes
         try:
             self._run_cycle(inputs, now_ms, result)
+            self._daily_autotune(inputs, now_ms, result)
         except Exception:
             _LOGGER.exception("Adaptive control cycle failed")
         finally:
@@ -1030,6 +1062,7 @@ class AdaptiveController:
             heating_action = self._positional_heating_action(
                 desired + s.last_target_shift - indoor, setpoint, inputs
             )
+            self._record_autotune(basis, inputs, now_ms)
         combined = self.decision_maker.combine_actions_with_thermal(
             heating_action,
             cop_action,
@@ -1105,6 +1138,81 @@ class AdaptiveController:
         s.simulated_target_temp = recommended
         self._set_simulated_target(recommended, result)
         s.last_control_cycle_time = now_ms
+
+    # ------------------------------------------------------------------ self-tuning curve
+    def _record_autotune(self, basis: CurveBasis, inputs: CycleInputs, now_ms: float) -> None:
+        """Record the integral of a representative cycle (see the module docstring)."""
+        s = self.state
+        step = s.last_positional_step
+        if (
+            step is None
+            or not inputs.autotune_eligible
+            or s.coast_active
+            or inputs.pause_reason is not None
+            or basis["source"] != "app_curve"
+            or abs(s.last_target_shift) >= AUTOTUNE_SHIFT_EPSILON
+            or inputs.hub_offset != 0
+        ):
+            return
+        self.autotune.record(now_ms, step["i"], inputs.outdoor_temp)
+
+    def _daily_autotune(self, inputs: CycleInputs, now_ms: float, result: CycleResult) -> None:
+        """Once per local day: tune the app curve when enabled (see the module docstring)."""
+        if not self.autotune.new_day(now_ms, self.tz):
+            return
+        if not self.settings.get("adaptive_curve_autotune"):
+            return
+        if self._get_control_params()["mode"] != "positional":
+            return
+        if self.settings.get("adaptive_curve_source") == "auto":
+            return  # the heat pump's own curve is the basis: the app curve is not used
+        cold = inputs.cold_minutes_last_day
+        allow_lower = cold is None or cold <= AUTOTUNE_COMFORT_GUARD_MIN
+        tuned = self.autotune.evaluate(
+            now_ms,
+            self.tz,
+            self._app_curve(),
+            outdoor_now=inputs.outdoor_temp,
+            allow_lower=allow_lower,
+        )
+        if tuned is None:
+            _LOGGER.info(
+                "Heating curve self-tuning: no change (%s)",
+                "comfort guard active"
+                if not allow_lower
+                else "within tolerance or too little data",
+            )
+            return
+        self.positional_pi.restore_integral(
+            self.positional_pi.get_integral() - tuned.integral_shift
+        )
+        updates = {
+            "adaptive_curve_at_minus15": tuned.curve["atMinus15"],
+            "adaptive_curve_at_plus15": tuned.curve["atPlus15"],
+        }
+        self.settings.update(updates)
+        self.state.curve_user_set = True
+        result.settings_updates.update(updates)
+        _LOGGER.info(
+            "Heating curve self-tuned: %s/%s -> %s/%s °C at -15/+15 °C (%s)",
+            js_number_str(tuned.previous["atMinus15"]),
+            js_number_str(tuned.previous["atPlus15"]),
+            js_number_str(tuned.curve["atMinus15"]),
+            js_number_str(tuned.curve["atPlus15"]),
+            tuned.reason,
+        )
+        result.events.append(
+            AdaptiveEvent(
+                "heating_curve_tuned",
+                {"from": dict(tuned.previous), "to": dict(tuned.curve), "reason": tuned.reason},
+            )
+        )
+
+    def autotune_status(self, now_ms: float) -> dict[str, Any]:
+        """Self-tuning curve attributes of the adaptive status."""
+        return self.autotune.status(
+            now_ms, self.tz, enabled=bool(self.settings.get("adaptive_curve_autotune"))
+        )
 
     # ------------------------------------------------------------------ cycle helpers
     def _set_simulated_target(self, value: float, result: CycleResult) -> None:

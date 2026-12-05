@@ -17,6 +17,10 @@ the area and are re-synced), ``Room.auto_created`` (informational), ``Room.area_
 name seen at the last sync: the room follows an area rename only while its name still equals
 it), ``HubSettings.auto_rooms`` and ``HubConfig.excluded_areas`` (areas marked "Don't manage").
 Store v4 marks existing rooms ``follow_area: false``.
+
+0.10.0: ``Room.trv_external_sensor`` (``auto`` = write the room sensor's temperature into TRVs
+that support an external sensor, ``off``) and the cycle guard settings (``cycle_guard``,
+``cycle_guard_max_off_min``). Store v5 sets ``trv_external_sensor: auto`` on existing rooms.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ import math
 import re
 from typing import Any, Final
 
+from ..report.weekly import REPORT_SETTINGS, parse_report_setting
 from .errors import HubValidationError
 from .schedule import Schedule
 
@@ -35,6 +40,7 @@ FLOW_CONTROL_MODES: Final = ("valve_led", "deficit", "off")
 ROOM_MODES: Final = ("auto", "comfort", "eco", "off")
 OVERRIDE_MODES: Final = ("comfort", "eco", "off")
 OVERRIDE_DURATIONS: Final = ("next_change", "2h", "4h", "permanent")
+EXTERNAL_SENSOR_MODES: Final = ("auto", "off")
 PRESENCE_DOMAINS: Final = ("person", "device_tracker", "binary_sensor")
 MAX_ROOMS: Final = 50
 MAX_NAME_LENGTH: Final = 64
@@ -66,8 +72,9 @@ SETTING_RANGES: Final[dict[str, tuple[type, float, float]]] = {
     "max_preheat_min": (int, 0, 360),
     "price_preheat_c": (float, 0.0, 1.0),
     "price_setback_c": (float, 0.0, 5.0),
+    "cycle_guard_max_off_min": (int, 10, 240),
 }
-BOOL_SETTINGS: Final = ("preheat_enabled", "price_aware", "auto_rooms")
+BOOL_SETTINGS: Final = ("preheat_enabled", "price_aware", "auto_rooms", "cycle_guard")
 
 
 def _number(name: str, value: Any, kind: type, lo: float, hi: float) -> float | int:
@@ -128,6 +135,12 @@ class HubSettings:
     price_preheat_c: float = 0.5
     price_setback_c: float = 1.0
     auto_rooms: bool = True
+    cycle_guard: bool = True
+    cycle_guard_max_off_min: int = 60
+    # weekly report delivery (0.10.0, worker B; validated by core/report/weekly.py)
+    report_notify: str = ""
+    report_day: str = "sun"
+    report_time: str = "18:00"
 
     def to_dict(self) -> dict[str, Any]:
         """JSON form."""
@@ -161,6 +174,8 @@ class HubSettings:
             elif key in SETTING_RANGES:
                 kind, lo, hi = SETTING_RANGES[key]
                 values[key] = _number(key, value, kind, lo, hi)
+            elif key in REPORT_SETTINGS:  # weekly report delivery (0.10.0)
+                values[key] = parse_report_setting(key, value)
             else:
                 raise HubValidationError(key, "unknown setting")
         return HubSettings(**values)
@@ -200,6 +215,7 @@ class Room:
     follow_area: bool = False
     auto_created: bool = False
     area_name: str | None = None
+    trv_external_sensor: str = "auto"
 
     def to_dict(self) -> dict[str, Any]:
         """JSON form."""
@@ -221,6 +237,7 @@ class Room:
             "follow_area": self.follow_area,
             "auto_created": self.auto_created,
             "area_name": self.area_name,
+            "trv_external_sensor": self.trv_external_sensor,
         }
 
     @classmethod
@@ -289,6 +306,11 @@ class Room:
         area_name = values.get("area_name")
         if area_name is not None and not isinstance(area_name, str):
             raise HubValidationError("area_name", "must be text or null")
+        external = values.get("trv_external_sensor", "auto")
+        if external not in EXTERNAL_SENSOR_MODES:
+            raise HubValidationError(
+                "trv_external_sensor", f"must be one of {', '.join(EXTERNAL_SENSOR_MODES)}"
+            )
 
         return cls(
             id=room_id,
@@ -308,11 +330,12 @@ class Room:
             follow_area=follow_area,
             auto_created=auto_created,
             area_name=area_name,
+            trv_external_sensor=external,
         )
 
 
 def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
-    """Migrate the hub Store data to the current version (4).
+    """Migrate the hub Store data to the current version (5).
 
     v1 -> v2 (0.7.0): rooms keep their manual mode and get an empty schedule and
     ``use_presence``; the house gets a disabled holiday; room runtime has no overrides.
@@ -320,6 +343,8 @@ def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
     accuracy log (new settings take their defaults when the configuration is loaded).
     v3 -> v4 (0.9.0): existing rooms keep their hand-picked devices (``follow_area: false``,
     ``auto_created: false``); ``auto_rooms`` and ``excluded_areas`` take their defaults.
+    v4 -> v5 (0.10.0): rooms get ``trv_external_sensor: auto``; the compressor cycles and the
+    cycle guard start empty (new settings take their defaults).
     """
     result: dict[str, Any] = dict(data) if isinstance(data, Mapping) else {}
     if old_version < 2:
@@ -352,6 +377,16 @@ def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
                 room = dict(raw)
                 room.setdefault("follow_area", False)
                 room.setdefault("auto_created", False)
+                rooms.append(room)
+        config["rooms"] = rooms
+        result["config"] = config
+    if old_version < 5:
+        config = dict(result.get("config") or {})
+        rooms = []
+        for raw in config.get("rooms") or []:
+            if isinstance(raw, Mapping):
+                room = dict(raw)
+                room.setdefault("trv_external_sensor", "auto")
                 rooms.append(room)
         config["rooms"] = rooms
         result["config"] = config

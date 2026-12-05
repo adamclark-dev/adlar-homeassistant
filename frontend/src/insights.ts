@@ -10,11 +10,11 @@ import {
   DAY_MS,
   HOUR_MS,
   attributePoints,
-  dailyFromStatistics,
-  dailyMaxFromHistory,
   daySlots,
+  fetchDaily,
   fetchHistory,
-  fetchStatistics,
+  fetchSeries,
+  type DailyResult,
   intervals,
   statePoints,
   type ChartPoint,
@@ -316,12 +316,13 @@ abstract class InsightsBase extends LitElement {
 
   /** What the loaded data depends on; a change triggers a reload. */
   protected abstract _loadKey(): string;
-  protected abstract _load(): Promise<void>;
+  /** `force`: the 5-minute refresh (cached data is replaced in the background). */
+  protected abstract _load(force?: boolean): Promise<void>;
 
   override connectedCallback(): void {
     super.connectedCallback();
     this._timer = setInterval(() => {
-      if (this._key && document.visibilityState === "visible") void this._load();
+      if (this._key && document.visibilityState === "visible") void this._load(true);
     }, REFRESH_MS);
   }
 
@@ -745,21 +746,45 @@ interface WaterData {
   setpoint: ChartPoint[];
   energy: DayValue[] | null;
   cost: DayValue[] | null;
+  noStats: string[];
 }
+
+/**
+ * Session cache of the house view's recorder data, per (entry, part, range / days, entity ids):
+ * switching tabs and coming back renders at once; data older than the refresh period is
+ * re-read in the background.
+ */
+const CACHE = new Map<string, { at: number; data: unknown }>();
+const CACHE_MAX = 60;
+
+const cacheGet = <T>(key: string): { at: number; data: T } | undefined =>
+  CACHE.get(key) as { at: number; data: T } | undefined;
+
+const cacheSet = (key: string, data: unknown): void => {
+  CACHE.delete(key);
+  CACHE.set(key, { at: Date.now(), data });
+  while (CACHE.size > CACHE_MAX) {
+    const oldest = CACHE.keys().next().value;
+    if (oldest === undefined) break;
+    CACHE.delete(oldest);
+  }
+};
+
+type PartName = "demand" | "adjustment" | "temps" | "daily" | `water:${string}`;
+
+/** End of a chart window: the next full minute (a reload within the minute keeps its key). */
+const windowEnd = (): number => Math.ceil(Date.now() / 60e3) * 60e3;
 
 export class AdlarHubInsights extends InsightsBase {
   declare private _range: Range;
   declare private _days: Days;
   declare private _hist: HouseHistory | null;
   declare private _daily: Daily | null;
-  declare private _loading: boolean;
-  declare private _dailyLoading: boolean;
-  declare private _histError: string;
-  declare private _dailyError: string;
+  declare private _noStats: string[];
+  declare private _busy: Record<string, boolean>;
+  declare private _errors: Record<string, string>;
   declare private _resetting: boolean;
   declare private _water: Record<string, WaterData>;
-  declare private _waterLoading: boolean;
-  declare private _waterError: string;
 
   static override properties = {
     hass: { attribute: false },
@@ -772,20 +797,15 @@ export class AdlarHubInsights extends InsightsBase {
     _days: { state: true },
     _hist: { state: true },
     _daily: { state: true },
-    _loading: { state: true },
-    _dailyLoading: { state: true },
-    _histError: { state: true },
-    _dailyError: { state: true },
+    _noStats: { state: true },
+    _busy: { state: true },
+    _errors: { state: true },
     _resetting: { state: true },
     _water: { state: true },
-    _waterLoading: { state: true },
-    _waterError: { state: true },
   };
 
-  private _dailySeq = 0;
-  private _dailyKey = "";
-  private _waterSeq = 0;
-  private _waterKey = "";
+  /** Current key per part: a response for an older key is dropped. */
+  private _partKeys: Partial<Record<PartName, string>> = {};
 
   constructor() {
     super();
@@ -793,14 +813,11 @@ export class AdlarHubInsights extends InsightsBase {
     this._days = 7;
     this._hist = null;
     this._daily = null;
-    this._loading = false;
-    this._dailyLoading = false;
-    this._histError = "";
-    this._dailyError = "";
+    this._noStats = [];
+    this._busy = {};
+    this._errors = {};
     this._resetting = false;
     this._water = {};
-    this._waterLoading = false;
-    this._waterError = "";
   }
 
   protected _loadKey(): string {
@@ -808,111 +825,216 @@ export class AdlarHubInsights extends InsightsBase {
     const e = this.status.entities;
     return [
       this._range,
+      this._days,
       e?.demand,
       e?.flow_adjustment,
       e?.flow_temp,
       e?.return_temp,
       e?.outdoor_temp,
+      e?.energy_today,
+      e?.cost_today,
+      ...(this.status.water_heaters ?? []).map((w) =>
+        [
+          w.entry_id,
+          w.entities.water_heater,
+          w.entities.water_temp,
+          w.entities.setpoint,
+          w.entities.energy_today,
+          w.entities.cost_today,
+        ].join(","),
+      ),
     ].join("|");
   }
 
-  protected override updated(): void {
-    super.updated();
-    if (!this.hass || !this.status) return;
-    const e = this.status.entities;
-    const key = [this._days, e?.energy_today, e?.cost_today].join("|");
-    if (key !== this._dailyKey) {
-      this._dailyKey = key;
-      void this._loadDaily();
+  /**
+   * Load one part: a cached result renders at once; it is re-read when missing, older than the
+   * refresh period or `force`d (in the background, keeping what is shown). Every part renders
+   * as soon as its own data arrives.
+   */
+  private async _part<T>(
+    name: PartName,
+    key: string,
+    force: boolean,
+    load: () => Promise<T>,
+    apply: (data: T) => void,
+  ): Promise<void> {
+    const cacheKey = `${this.entryId}|${name}|${key}`;
+    this._partKeys[name] = key;
+    const hit = cacheGet<T>(cacheKey);
+    if (hit) apply(hit.data);
+    if (hit && !force && Date.now() - hit.at < REFRESH_MS) return;
+    if (!hit) this._busy = { ...this._busy, [name]: true };
+    try {
+      const data = await load();
+      if (this._partKeys[name] !== key) return;
+      cacheSet(cacheKey, data);
+      apply(data);
+      if (this._errors[name]) this._errors = { ...this._errors, [name]: "" };
+    } catch (err) {
+      if (this._partKeys[name] === key && !hit) {
+        this._errors = { ...this._errors, [name]: errorMessage(err) };
+      }
+    } finally {
+      if (this._partKeys[name] === key && this._busy[name]) {
+        this._busy = { ...this._busy, [name]: false };
+      }
     }
-    const waterKey = [
-      this._range,
-      this._days,
-      ...(this.status.water_heaters ?? []).map((w) =>
-        [w.entry_id, w.entities.water_heater, w.entities.water_temp, w.entities.setpoint, w.entities.energy_today, w.entities.cost_today].join(","),
-      ),
-    ].join("|");
-    if (waterKey !== this._waterKey) {
-      this._waterKey = waterKey;
-      void this._loadWater();
+  }
+
+  private _patchHist(start: number, end: number, patch: Partial<HouseHistory>): void {
+    const h = this._hist;
+    const base: HouseHistory =
+      h && h.start === start && h.end === end
+        ? h
+        : {
+            start,
+            end,
+            demand: h?.demand ?? [],
+            adjustment: h?.adjustment ?? [],
+            flow: h?.flow ?? [],
+            ret: h?.ret ?? [],
+            outdoor: h?.outdoor ?? [],
+          };
+    this._hist = { ...base, ...patch };
+  }
+
+  protected async _load(force = false): Promise<void> {
+    const e = this.status?.entities;
+    const r = rangeOf(this._range);
+    const end = windowEnd();
+    const start = end - r.ms;
+    if (!this._hist || this._hist.end - this._hist.start !== r.ms) {
+      // another range: drop the old range's points while the new ones load
+      this._hist = { start, end, demand: [], adjustment: [], flow: [], ret: [], outdoor: [] };
     }
+    const pick = (pts: Record<string, ChartPoint[]>, id: string | null | undefined): ChartPoint[] =>
+      (id ? pts[id] : undefined) ?? [];
+    const series = (
+      name: PartName,
+      ids: (string | null | undefined)[],
+      toHist: (pts: Record<string, ChartPoint[]>) => Partial<HouseHistory>,
+    ): Promise<void> => {
+      const present = ids.filter((x): x is string => !!x);
+      if (!present.length) return Promise.resolve();
+      return this._part<{ start: number; end: number; pts: Record<string, ChartPoint[]> }>(
+        name,
+        [this._range, ...present].join(","),
+        force,
+        async () => ({ start, end, pts: await fetchSeries(this.hass, present, start, end) }),
+        (d) => this._patchHist(d.start, d.end, toHist(d.pts)),
+      );
+    };
+    await Promise.all([
+      series("demand", [e?.demand], (p) => ({ demand: pick(p, e?.demand) })),
+      series("adjustment", [e?.flow_adjustment], (p) => ({ adjustment: pick(p, e?.flow_adjustment) })),
+      series("temps", [e?.flow_temp, e?.return_temp, e?.outdoor_temp], (p) => ({
+        flow: pick(p, e?.flow_temp),
+        ret: pick(p, e?.return_temp),
+        outdoor: pick(p, e?.outdoor_temp),
+      })),
+      this._loadDaily(force),
+      this._loadWater(force),
+    ]);
+  }
+
+  /** Daily energy and cost: daily statistics; without them only today (never days of history). */
+  private async _loadDaily(force: boolean): Promise<void> {
+    const e = this.status?.entities;
+    const ids = [e?.energy_today, e?.cost_today].filter((x): x is string => !!x);
+    if (!ids.length) {
+      this._daily = null;
+      this._noStats = [];
+      return;
+    }
+    const slots = daySlots(this._days);
+    await this._part<DailyResult>(
+      "daily",
+      [this._days, slots[0]!.t, ...ids].join(","),
+      force,
+      () => fetchDaily(this.hass, ids, slots),
+      (d) => {
+        this._daily = {
+          energy: e?.energy_today ? (d.values[e.energy_today] ?? null) : null,
+          cost: e?.cost_today ? (d.values[e.cost_today] ?? null) : null,
+        };
+        this._noStats = d.noStats;
+      },
+    );
   }
 
   /**
    * Water heaters: tank temperature and setpoint (the water heater entity's attributes, else
-   * the temperature / setpoint sensors) over the trends range, and daily energy and cost.
+   * statistics of the temperature / setpoint sensors) over the trends range, and daily energy
+   * and cost. Each heater is its own part.
    */
-  private async _loadWater(): Promise<void> {
+  private async _loadWater(force: boolean): Promise<void> {
     const heaters = this.status?.water_heaters ?? [];
-    const seq = ++this._waterSeq;
     if (!heaters.length) {
       this._water = {};
       return;
     }
     const r = rangeOf(this._range);
-    const now = new Date();
-    const end = now.getTime();
+    const end = windowEnd();
     const start = end - r.ms;
-    const slots = daySlots(this._days, now);
-    const dayStart = new Date(slots[0]!.t);
-    const present = (ids: (string | null | undefined)[]): string[] =>
-      ids.filter((x): x is string => !!x);
-    const attrIds = present(heaters.map((w) => w.entities.water_heater));
-    const stateIds = present(
-      heaters.flatMap((w) =>
-        w.entities.water_heater ? [] : [w.entities.water_temp, w.entities.setpoint],
-      ),
-    );
-    const dailyIds = present(heaters.flatMap((w) => [w.entities.energy_today, w.entities.cost_today]));
-    this._waterLoading = true;
-    try {
-      const [attrHist, stateHist, stats] = await Promise.all([
-        fetchHistory(this.hass, attrIds, new Date(start), now, true),
-        fetchHistory(this.hass, stateIds, new Date(start), now, false),
-        fetchStatistics(this.hass, dailyIds, dayStart, now, "day", ["change", "max"]),
-      ]);
-      const missing = dailyIds.filter((id) => !stats[id]?.length);
-      const dailyHist = await fetchHistory(this.hass, missing, dayStart, now, false);
-      if (seq !== this._waterSeq) return;
-      const daily = (id: string | null): DayValue[] | null =>
-        !id
-          ? null
-          : stats[id]?.length
-            ? dailyFromStatistics(slots, stats[id])
-            : dailyMaxFromHistory(slots, dailyHist[id]);
-      const water: Record<string, WaterData> = {};
-      for (const w of heaters) {
+    const slots = daySlots(this._days);
+    await Promise.all(
+      heaters.map((w) => {
         const e = w.entities;
-        const rows = e.water_heater ? attrHist[e.water_heater] : undefined;
-        water[w.entry_id] = {
-          start,
-          end,
-          temp: e.water_heater
-            ? attributePoints(rows, "current_temperature", start)
-            : e.water_temp
-              ? statePoints(stateHist[e.water_temp], start)
-              : [],
-          setpoint: e.water_heater
-            ? attributePoints(rows, "temperature", start)
-            : e.setpoint
-              ? statePoints(stateHist[e.setpoint], start)
-              : [],
-          energy: daily(e.energy_today),
-          cost: daily(e.cost_today),
-        };
-      }
-      this._water = water;
-      this._waterError = "";
-    } catch (err) {
-      if (seq === this._waterSeq) this._waterError = errorMessage(err);
-    } finally {
-      if (seq === this._waterSeq) this._waterLoading = false;
-    }
+        const sensorIds = e.water_heater
+          ? []
+          : [e.water_temp, e.setpoint].filter((x): x is string => !!x);
+        const dailyIds = [e.energy_today, e.cost_today].filter((x): x is string => !!x);
+        return this._part<WaterData>(
+          `water:${w.entry_id}`,
+          [this._range, this._days, slots[0]!.t, e.water_heater, ...sensorIds, ...dailyIds].join(","),
+          force,
+          async () => {
+            const [attrHist, pts, daily] = await Promise.all([
+              e.water_heater
+                ? fetchHistory(this.hass, [e.water_heater], new Date(start), new Date(end), true)
+                : Promise.resolve<HistoryResult>({}),
+              fetchSeries(this.hass, sensorIds, start, end),
+              fetchDaily(this.hass, dailyIds, slots),
+            ]);
+            const rows = e.water_heater ? attrHist[e.water_heater] : undefined;
+            return {
+              start,
+              end,
+              temp: e.water_heater
+                ? attributePoints(rows, "current_temperature", start)
+                : ((e.water_temp ? pts[e.water_temp] : undefined) ?? []),
+              setpoint: e.water_heater
+                ? attributePoints(rows, "temperature", start)
+                : ((e.setpoint ? pts[e.setpoint] : undefined) ?? []),
+              energy: e.energy_today ? (daily.values[e.energy_today] ?? null) : null,
+              cost: e.cost_today ? (daily.values[e.cost_today] ?? null) : null,
+              noStats: daily.noStats,
+            };
+          },
+          (data) => (this._water = { ...this._water, [w.entry_id]: data }),
+        );
+      }),
+    );
+  }
+
+  /** Note under daily bars for sensors without daily statistics (today only). */
+  private _noStatsNote(
+    ids: (string | null | undefined)[],
+    noStats: string[],
+  ): TemplateResult | typeof nothing {
+    const names = ids.filter((id): id is string => !!id && noStats.includes(id));
+    if (!names.length) return nothing;
+    return html`<p class="note muted">
+      No daily statistics yet for ${names.map((id) => entityName(this.hass, id)).join(", ")}: only
+      today is shown. The bars fill as Home Assistant builds the statistics.
+    </p>`;
   }
 
   private _renderWaterHeater(w: WaterHeaterStatus): TemplateResult {
     const d = this._water[w.entry_id];
     const e = w.entities;
+    const busy = this._busy[`water:${w.entry_id}`] ?? false;
+    const error = this._errors[`water:${w.entry_id}`];
     const r = rangeOf(this._range);
     const lc = locale(this.hass);
     const start = d?.start ?? Date.now() - r.ms;
@@ -925,8 +1047,8 @@ export class AdlarHubInsights extends InsightsBase {
       html`<div class="card"><h3>${label}</h3><p class="note muted">No sensor for this yet.</p></div>`;
     return html`<section class="section" aria-labelledby=${titleId}>
       <h2 id=${titleId}>Hot water: ${w.title}</h2>
-      ${this._waterError
-        ? html`<p class="note muted">History could not be loaded: ${this._waterError}</p>`
+      ${error
+        ? html`<p class="note muted">History could not be loaded: ${error}</p>`
         : html`${hasTemp
               ? html`<adlar-time-chart
                   class="card"
@@ -935,7 +1057,7 @@ export class AdlarHubInsights extends InsightsBase {
                   .unit=${tempUnit(this.hass)}
                   .locale=${lc}
                   ?dark=${this._dark}
-                  ?loading=${this._waterLoading}
+                  ?loading=${busy}
                   .start=${start}
                   .end=${end}
                   .series=${[
@@ -955,7 +1077,7 @@ export class AdlarHubInsights extends InsightsBase {
                     .unit=${energyUnit}
                     .locale=${lc}
                     ?dark=${this._dark}
-                    ?loading=${this._waterLoading}
+                    ?loading=${busy}
                     .bars=${d?.energy ?? slots}
                     .format=${(v: number | null) => fmtNum(this.hass, v, 1, energyUnit)}
                   ></adlar-bar-chart>`
@@ -968,80 +1090,14 @@ export class AdlarHubInsights extends InsightsBase {
                     .unit=${this.hass.config.currency ?? ""}
                     .locale=${lc}
                     ?dark=${this._dark}
-                    ?loading=${this._waterLoading}
+                    ?loading=${busy}
                     .bars=${d?.cost ?? slots}
                     .format=${(v: number | null) => fmtCost(this.hass, v)}
                   ></adlar-bar-chart>`
                 : missing("Cost per day")}
-            </div>`}
+            </div>
+            ${this._noStatsNote([e.energy_today, e.cost_today], d?.noStats ?? [])}`}
     </section>`;
-  }
-
-  protected async _load(): Promise<void> {
-    const e = this.status?.entities;
-    const seq = ++this._seq;
-    const r = rangeOf(this._range);
-    const end = Date.now();
-    const start = end - r.ms;
-    const ids = [e?.demand, e?.flow_adjustment, e?.flow_temp, e?.return_temp, e?.outdoor_temp].filter(
-      (x): x is string => !!x,
-    );
-    if (!ids.length) {
-      this._hist = null;
-      return;
-    }
-    this._loading = true;
-    try {
-      const res = await fetchHistory(this.hass, ids, new Date(start), new Date(end), false);
-      if (seq !== this._seq) return;
-      const pts = (id: string | null | undefined): ChartPoint[] => (id ? statePoints(res[id], start) : []);
-      this._hist = {
-        start,
-        end,
-        demand: pts(e?.demand),
-        adjustment: pts(e?.flow_adjustment),
-        flow: pts(e?.flow_temp),
-        ret: pts(e?.return_temp),
-        outdoor: pts(e?.outdoor_temp),
-      };
-      this._histError = "";
-    } catch (err) {
-      if (seq === this._seq) this._histError = errorMessage(err);
-    } finally {
-      if (seq === this._seq) this._loading = false;
-    }
-  }
-
-  /** Daily energy and cost: long-term statistics, else the daily maximum from history. */
-  private async _loadDaily(): Promise<void> {
-    const e = this.status?.entities;
-    const seq = ++this._dailySeq;
-    const days = this._days;
-    const now = new Date();
-    const slots = daySlots(days, now);
-    const start = new Date(slots[0]!.t);
-    const ids = [e?.energy_today, e?.cost_today].filter((x): x is string => !!x);
-    if (!ids.length) {
-      this._daily = null;
-      return;
-    }
-    this._dailyLoading = true;
-    try {
-      const stats = await fetchStatistics(this.hass, ids, start, now, "day", ["change", "max"]);
-      const missing = ids.filter((id) => !stats[id]?.length);
-      const hist: HistoryResult = missing.length
-        ? await fetchHistory(this.hass, missing, start, now, false)
-        : {};
-      if (seq !== this._dailySeq) return;
-      const daily = (id: string | null | undefined): DayValue[] | null =>
-        !id ? null : stats[id]?.length ? dailyFromStatistics(slots, stats[id]) : dailyMaxFromHistory(slots, hist[id]);
-      this._daily = { energy: daily(e?.energy_today), cost: daily(e?.cost_today) };
-      this._dailyError = "";
-    } catch (err) {
-      if (seq === this._dailySeq) this._dailyError = errorMessage(err);
-    } finally {
-      if (seq === this._dailySeq) this._dailyLoading = false;
-    }
   }
 
   private async _resetAll(): Promise<void> {
@@ -1071,16 +1127,17 @@ export class AdlarHubInsights extends InsightsBase {
     const unit = tempUnit(this.hass);
     const missing = (label: string) =>
       html`<div class="card"><h3>${label}</h3><p class="note muted">No sensor for this yet.</p></div>`;
-    if (this._histError) {
-      return html`<p class="note muted">History could not be loaded: ${this._histError}</p>`;
-    }
+    const error = this._errors["demand"] || this._errors["adjustment"] || this._errors["temps"];
+    const errorNote = error
+      ? html`<p class="note muted">History could not be loaded: ${error}</p>`
+      : nothing;
     const hpSeries: ChartSeries[] = [];
     if (e?.flow_temp) hpSeries.push({ key: "flow", label: "Flow", slot: 2, points: h?.flow ?? [] });
     if (e?.return_temp) hpSeries.push({ key: "return", label: "Return", slot: 1, points: h?.ret ?? [] });
     if (e?.outdoor_temp) {
       hpSeries.push({ key: "outdoor", label: "Outdoor", slot: 3, points: h?.outdoor ?? [] });
     }
-    return html`<div class="charts two">
+    return html`${errorNote}<div class="charts two">
       ${e?.demand
         ? html`<adlar-time-chart
             class="card"
@@ -1089,7 +1146,7 @@ export class AdlarHubInsights extends InsightsBase {
             unit="%"
             .locale=${lc}
             ?dark=${this._dark}
-            ?loading=${this._loading}
+            ?loading=${this._busy["demand"] ?? false}
             .start=${start}
             .end=${end}
             .series=${[{ key: "demand", label: "Demand", slot: 1, points: h?.demand ?? [], area: true }]}
@@ -1106,7 +1163,7 @@ export class AdlarHubInsights extends InsightsBase {
             .unit=${unit}
             .locale=${lc}
             ?dark=${this._dark}
-            ?loading=${this._loading}
+            ?loading=${this._busy["adjustment"] ?? false}
             zeroLine
             .start=${start}
             .end=${end}
@@ -1124,7 +1181,7 @@ export class AdlarHubInsights extends InsightsBase {
           .unit=${unit}
           .locale=${lc}
           ?dark=${this._dark}
-          ?loading=${this._loading}
+          ?loading=${this._busy["temps"] ?? false}
           .start=${start}
           .end=${end}
           .series=${hpSeries}
@@ -1140,8 +1197,8 @@ export class AdlarHubInsights extends InsightsBase {
     const lc = locale(this.hass);
     const slots = daySlots(this._days);
     const energyUnit = this._unitOf(e?.energy_today, "kWh");
-    if (this._dailyError) {
-      return html`<p class="note muted">Daily totals could not be loaded: ${this._dailyError}</p>`;
+    if (this._errors["daily"]) {
+      return html`<p class="note muted">Daily totals could not be loaded: ${this._errors["daily"]}</p>`;
     }
     const missing = (label: string) =>
       html`<div class="card"><h3>${label}</h3><p class="note muted">No sensor for this yet.</p></div>`;
@@ -1154,7 +1211,7 @@ export class AdlarHubInsights extends InsightsBase {
             .unit=${energyUnit}
             .locale=${lc}
             ?dark=${this._dark}
-            ?loading=${this._dailyLoading}
+            ?loading=${this._busy["daily"] ?? false}
             .bars=${d?.energy ?? slots}
             .format=${(v: number | null) => fmtNum(this.hass, v, 1, energyUnit)}
           ></adlar-bar-chart>`
@@ -1167,12 +1224,13 @@ export class AdlarHubInsights extends InsightsBase {
             .unit=${this.hass.config.currency ?? ""}
             .locale=${lc}
             ?dark=${this._dark}
-            ?loading=${this._dailyLoading}
+            ?loading=${this._busy["daily"] ?? false}
             .bars=${d?.cost ?? slots}
             .format=${(v: number | null) => fmtCost(this.hass, v)}
           ></adlar-bar-chart>`
         : missing("Cost per day")}
-    </div>`;
+    </div>
+    ${this._noStatsNote([e?.energy_today, e?.cost_today], this._noStats)}`;
   }
 
   private _renderRooms(): TemplateResult {

@@ -404,6 +404,7 @@ async def test_websocket_api(hass: HomeAssistant, aurora_fake: FakeTuya, hass_ws
         "flow",
         "rooms",
         "warnings",
+        "cycling",
         "presence",
         "holiday",
         "price",

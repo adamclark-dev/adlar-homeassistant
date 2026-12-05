@@ -186,3 +186,84 @@ export const dailyMaxFromHistory = (
   }
   return slots.map((s) => ({ t: s.t, v: byDay.get(dayKey(new Date(s.t))) ?? null }));
 };
+
+const PERIOD_MS: Record<"5minute" | "hour", number> = { "5minute": 5 * 60e3, hour: HOUR_MS };
+
+/** Statistics period for a chart range: 5-minute means up to a day, hourly means beyond. */
+export const seriesPeriod = (rangeMs: number): "5minute" | "hour" =>
+  rangeMs <= DAY_MS ? "5minute" : "hour";
+
+/** Mean statistics rows -> points at each period start; a missing period becomes a gap. */
+export const meanPoints = (
+  rows: StatisticsResult[string] | undefined,
+  periodMs: number,
+): ChartPoint[] => {
+  const out: ChartPoint[] = [];
+  let prevEnd: number | null = null;
+  for (const row of rows ?? []) {
+    if (prevEnd !== null && row.start - prevEnd >= periodMs) out.push({ t: prevEnd, v: null });
+    const v = row.mean;
+    out.push({ t: row.start, v: v !== null && v !== undefined && Number.isFinite(v) ? v : null });
+    prevEnd = row.end;
+  }
+  return out;
+};
+
+/**
+ * Chart points of numeric sensors over a period: long-term statistics (mean per 5 minutes or per
+ * hour, much cheaper than raw history on a slow recorder), raw history only for ids without
+ * statistics (no state_class).
+ */
+export const fetchSeries = async (
+  hass: HomeAssistant,
+  ids: string[],
+  start: number,
+  end: number,
+): Promise<Record<string, ChartPoint[]>> => {
+  if (!ids.length) return {};
+  const period = seriesPeriod(end - start);
+  const stats = await fetchStatistics(hass, ids, new Date(start), new Date(end), period, ["mean"]);
+  const out: Record<string, ChartPoint[]> = {};
+  const missing: string[] = [];
+  for (const id of ids) {
+    if (stats[id]?.length) out[id] = meanPoints(stats[id], PERIOD_MS[period]);
+    else missing.push(id);
+  }
+  if (missing.length) {
+    const hist = await fetchHistory(hass, missing, new Date(start), new Date(end), false);
+    for (const id of missing) out[id] = statePoints(hist[id], start);
+  }
+  return out;
+};
+
+export interface DailyResult {
+  values: Record<string, DayValue[]>;
+  /** Ids without daily statistics: only today is filled (from history of today). */
+  noStats: string[];
+}
+
+/**
+ * Daily totals of sensors: daily statistics (the day's change, else its max). Ids without
+ * statistics never get days of raw history: only today's maximum is read.
+ */
+export const fetchDaily = async (
+  hass: HomeAssistant,
+  ids: string[],
+  slots: DayValue[],
+  now = new Date(),
+): Promise<DailyResult> => {
+  if (!ids.length || !slots.length) return { values: {}, noStats: [] };
+  const stats = await fetchStatistics(hass, ids, new Date(slots[0]!.t), now, "day", ["change", "max"]);
+  const values: Record<string, DayValue[]> = {};
+  const noStats = ids.filter((id) => !stats[id]?.length);
+  for (const id of ids) if (stats[id]?.length) values[id] = dailyFromStatistics(slots, stats[id]);
+  if (noStats.length) {
+    const today = slots.slice(-1);
+    const hist = await fetchHistory(hass, noStats, new Date(today[0]!.t), now, false);
+    for (const id of noStats) {
+      const v = dailyMaxFromHistory(today, hist[id])[0]?.v ?? null;
+      values[id] = slots.map((s, i) => ({ t: s.t, v: i === slots.length - 1 ? v : null }));
+    }
+  }
+  return { values, noStats };
+};

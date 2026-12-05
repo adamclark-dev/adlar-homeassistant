@@ -317,7 +317,8 @@ Setting its temperature creates an override (see below); its attributes show the
 mode, the next schedule change, when an override ends and whether pre-heat runs
 (`preheat_active`). On the heat pump device the hub adds
 a *Heating hub* switch (master switch), a *Holiday mode* switch, *Heat demand*, *Demand room*
-and *Flow adjustment* sensors and, with presence entities set, a *Someone home* binary sensor.
+and *Flow adjustment* sensors, a diagnostic *Compressor starts (24 h)* sensor and, with presence
+entities set, a *Someone home* binary sensor.
 Events: `hub_heat_off` and `hub_heat_on` when the hub switches space heating.
 
 **Rooms from areas.** With *Create rooms from areas automatically* on (the default, in the
@@ -422,10 +423,13 @@ demand and flow adjustment, the heat pump's flow, return and outdoor temperature
 and cost bars over 7 or 30 days and every room's learned rate. Administrators can reset a room's
 learning from its room view, or every room's with *Reset learning for all rooms* on the Insights
 screen. All charts read Home Assistant's own recorder, so they only cover entities the recorder
-keeps: daily bars use the long-term statistics where the sensor has them (the daily energy
-sensor) and otherwise the highest value recorded each day in the history. The daily cost sensor
-has no long-term statistics, so its bars come from the history and only reach back as far as the
-recorder keeps history (10 days by default).
+keeps. The house trends use its statistics (5-minute means for 24 hours, hourly means for
+7 days), which is much faster than raw history on a busy recorder; daily bars use the daily
+statistics of the energy and cost sensors. Energy per day is the heat pump's own counter
+(Aurora *Energy today*, Fjord energy total), or *External energy today* when an external power
+meter is set as power source. A sensor without daily statistics yet shows today only. Each chart
+appears as soon as its data is in, and the panel keeps the results for the browser session, so
+coming back to the screen is instant (refreshed every 5 minutes).
 
 **Setup**
 
@@ -445,6 +449,46 @@ Zigbee TRVs in Zigbee2MQTT or ZHA usually report it: the hub reads a `pi_heating
 *valve opening degree* are ignored). If it picks the wrong entity, or none, set the valve entity
 per TRV in the room editor. Without valve data (e.g. many Wi-Fi TRVs) the room's temperature
 deficit is used instead.
+
+**Room sensor in the TRVs (external sensor).** With *Use room sensor in the TRVs* on (the
+default, room editor) and a room temperature sensor of its own, the hub writes the room
+temperature into every TRV that accepts an external temperature and switches it to that
+sensor, so the valve regulates on the room instead of its reading next to the hot radiator;
+setpoint compensation is then off for that TRV. Supported: Sonoff TRVZB on ZHA (switch
+*External temperature sensor* and number *External temperature sensor value*) and on
+Zigbee2MQTT (select *temperature_sensor_select* and number *external_temperature_input*), and
+other TRVs with same-device entities named like that. The value is written when it changed by
+0.2 °C or more and at least every 30 minutes (a TRVZB falls back to its own sensor after about
+two hours without a new value). When the room sensor is unavailable or has not reported for 3
+hours, the room is off or deleted, the setting or the hub is switched off, or the integration is
+unloaded, the hub switches the TRV back to its own sensor and compensation resumes. Each TRV's
+state is listed in the room editor; the room card shows **External sensor** while it is used.
+
+**Fewer short cycles (cycle guard).** The hub counts compressor starts (*Compressor starts
+(24 h)* diagnostic sensor, with the median run and off time of the last 10 runs) and shows them
+on the house card. With *Cycle guard* on (the default, settings) and the last three runs each
+shorter than the minimum run time, while every heated room is within 0.3 °C of its target and no
+room boosts or pre-heats, the hub keeps space heating off at the end of the next run (flow reason
+*Cycle guard*, event `hub_heat_off` with reason `cycle_guard`). Heating resumes as soon as a room
+drops more than 0.3 °C below its target, or after *Longest hold* (60 minutes). The minimum run
+and off times still apply, and switching heating on yourself ends the hold. Aurora does not
+report whether it is heating hot water, so the guard only stands aside during defrost.
+
+**Weekly report.** The panel's *Report* tab compares the last 7 days with the 7 before (pick an
+earlier week, up to 7 back): SCOP (energy-weighted from the COP), electricity, heat, cost, cost
+per kWh of heat, the share of electricity used in cheap hours (the hub's price levels), mean
+flow / return temperature while running and mean outdoor temperature, compressor starts per day
+and median run, defrost minutes, comfort per room (time more than 0.5 °C below / 1 °C above the
+target), changes of the self-tuning heating curve and a Fjord next to the Aurora (hot water COP,
+electric heater share). It ends in **one** recommendation, comfort first: a room too cold more
+than 10 % of the time (check radiator, TRV and lockshield valve), more than 30 compressor starts
+a day (cycle guard / minimum run time), under 30 % in cheap hours with price-aware heating off,
+a persistent curve correction with the self-tuning curve off, a Fjord heater above 10 % of its
+electricity, else "All good". The daily statistics behind it are recorded every minute and kept
+for 60 days. Under *Weekly report* in the settings choose who gets it (nobody, a Home Assistant
+notification or a `notify.*` action such as the mobile app, which opens the tab when tapped) and
+the day and time (default Sunday 18:00); the event `weekly_report` fires every week with the
+summary, SCOP, cost and the recommendation.
 
 **Control precedence.** The hub never competes with adaptive control for the setpoint:
 
@@ -479,6 +523,21 @@ default) to have the integration write the recommendation (rounded, within the d
 the heat pump's target temperature. Adaptive control needs an indoor temperature source (or the
 heating hub, which then provides the room temperature and target).
 
+**Self-tuning heating curve** (option in the adaptive section, off by default). In the
+positional modes (Radiators, Floor heating, Manual) with the app curve as basis, a lasting
+correction by the PI's integral means the curve does not fit the house. With this option on, the
+integral of every representative cycle (space heating on, no defrost, coast or hub hold, no price
+or COP shift of the room target) is recorded per hour with the outdoor temperature (14 days).
+Just after local midnight: with at least 24 recorded hours in the last 3 days and a mean integral
+of 0.5 °C or more, both curve points move by half of it; with 7 days of data spanning at least
+4 °C outdoor, the slope turns by half the fitted integral slope. Each point moves at most 1 °C a
+day, stays within the app-curve limits, and the curve is never lowered after a day on which a
+room was more than 0.5 °C below its target for over an hour. The change is bumpless (the
+integral takes it over), is written to the two app-curve options, fires the event
+`heating_curve_tuned` (`from`, `to`, `reason`) and shows as `curve_autotune.last_change` in the
+attributes of the adaptive diagnostics sensor. Changing the curve yourself starts the learning
+again.
+
 ## Events
 
 Discrete events are fired on the HA event bus as `adlar_heatpump_event` with `device_id`,
@@ -490,8 +549,10 @@ Discrete events are fired on the HA event bus as `adlar_heatpump_event` with `de
 `expensive_block_approaching`, `price_trend_changed`, `daily_cost_threshold`,
 `power_threshold_exceeded`, `daily_consumption_threshold`, `total_consumption_milestone`,
 `learning_milestone_reached`, `building_insight_detected`, `building_profile_mismatch`,
-`pre_heat_recommendation`, `performance_report_ready`, and the heating hub's `hub_heat_off` /
-`hub_heat_on` (field `reason`).
+`pre_heat_recommendation`, `performance_report_ready`, `heating_curve_tuned` (self-tuning
+curve: `from`, `to`, `reason`), `weekly_report` (`summary`, `period_start`, `period_end`, `scop`,
+`cost`, `electricity_kwh`, `recommendation`, `recommendation_text`, `panel_path`), and the
+heating hub's `hub_heat_off` / `hub_heat_on` (field `reason`).
 
 `fault_detected` carries `fault_code` and `fault_description` on the Aurora. On the Fjord it carries
 `code` and `message` when a new fault is logged (DPS 155), and additionally `source: compressor`

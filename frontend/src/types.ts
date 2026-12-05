@@ -64,6 +64,103 @@ export interface HubSettings {
   price_setback_c: number;
   /** Create a room for every Home Assistant area with radiator valves and keep it in sync. */
   auto_rooms: boolean;
+  /** Keep space heating off after repeated short compressor runs while rooms are comfortable. */
+  cycle_guard: boolean;
+  /** Longest hold of the cycle guard (min). */
+  cycle_guard_max_off_min: number;
+  /** Weekly report delivery: "" (off), "persistent" or a notify.<name> action. */
+  report_notify: string;
+  report_day: ReportDay;
+  /** Local time "HH:MM". */
+  report_time: string;
+}
+
+// ---- weekly report (0.10.0) ----
+
+export type ReportDay = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export interface ReportMetrics {
+  days: number;
+  electricity_kwh: number | null;
+  heat_kwh: number | null;
+  scop: number | null;
+  cost: number | null;
+  cost_per_kwh_heat: number | null;
+  cheap_share_pct: number | null;
+  outdoor: number | null;
+  flow: number | null;
+  return: number | null;
+  starts_per_day: number | null;
+  median_run_min: number | null;
+  defrost_min: number | null;
+  mean_integral: number | null;
+}
+
+export interface ReportDayRow {
+  date: string;
+  electricity_kwh?: number | null;
+  heat_kwh?: number | null;
+  cop?: number | null;
+  cost?: number | null;
+  outdoor?: number | null;
+  flow?: number | null;
+  starts?: number;
+  heater_kwh?: number | null;
+  hw_heat_kwh?: number | null;
+}
+
+export interface ReportRoom {
+  id: string;
+  name: string;
+  hours: number | null;
+  mean_temp: number | null;
+  cold_pct: number | null;
+  warm_pct: number | null;
+  previous_cold_pct: number | null;
+  previous_mean_temp: number | null;
+}
+
+export interface CurveChange {
+  at: string;
+  from: { atMinus15: number; atPlus15: number };
+  to: { atMinus15: number; atPlus15: number };
+  reason: string;
+}
+
+export interface WaterHeaterMetrics {
+  electricity_kwh: number | null;
+  heat_kwh: number | null;
+  hot_water_cop: number | null;
+  cycles: number;
+  heater_kwh: number | null;
+  heater_share_pct: number | null;
+  cost: number | null;
+}
+
+export interface WeeklyReport {
+  title: string;
+  panel_path: string;
+  weeks_back: number;
+  period: {
+    start: string;
+    end: string;
+    previous_start: string;
+    previous_end: string;
+    partial: boolean;
+  };
+  has_data: boolean;
+  current: ReportMetrics;
+  previous: ReportMetrics;
+  days: ReportDayRow[];
+  rooms: ReportRoom[];
+  curve_changes: CurveChange[];
+  water_heaters: {
+    title: string;
+    current: WaterHeaterMetrics;
+    previous: WaterHeaterMetrics;
+    days: ReportDayRow[];
+  }[];
+  recommendation: { key: string; text: string; room?: string; value?: number };
 }
 
 export interface HolidayState {
@@ -96,7 +193,11 @@ export interface Room {
   auto_created: boolean;
   /** Area name seen at the last sync (the room follows renames while its name equals it). */
   area_name?: string | null;
+  /** "auto": write the room sensor's temperature into TRVs that support an external sensor. */
+  trv_external_sensor?: ExternalSensorSetting;
 }
+
+export type ExternalSensorSetting = "auto" | "off";
 
 export interface HubConfig {
   enabled: boolean;
@@ -145,6 +246,29 @@ export interface TrvStatus {
   hvac_mode: string | null;
   valve_pct: number | null;
   conflict: string | null;
+  external_sensor?: TrvExternalSensor | null;
+}
+
+/** The TRV regulates on the room sensor's temperature written into it (0.10.0). */
+export interface TrvExternalSensor {
+  /** The TRV has an external-sensor input (e.g. Sonoff TRVZB). */
+  supported: boolean;
+  /** The TRV uses the room temperature (setpoint compensation is off). */
+  active: boolean;
+  last_written: Timestamp;
+}
+
+/** Compressor cycles and the cycle guard (0.10.0). */
+export interface CyclingStatus {
+  running: boolean | null;
+  starts_24h: number;
+  starts_2h: number;
+  median_run_min: number | null;
+  median_off_min: number | null;
+  guard_enabled: boolean;
+  guard_active: boolean;
+  guard_since: Timestamp;
+  guard_until: Timestamp;
 }
 
 export interface RoomStatus {
@@ -275,6 +399,7 @@ export interface HubStatus {
   flow: FlowStatus | null;
   rooms: RoomStatus[];
   warnings: HubWarning[];
+  cycling?: CyclingStatus | null;
   presence?: PresenceStatus | null;
   holiday?: { enabled: boolean; until: Timestamp } | null;
   /** Bumped on every config change; the panel re-fetches the config when it changes. */
@@ -409,6 +534,8 @@ export interface HomeAssistant {
   language?: string;
   locale?: { language?: string };
   themes?: { darkMode?: boolean };
+  /** Registered actions per domain (used to list notify.* targets). */
+  services?: Record<string, Record<string, unknown>>;
   config: { currency?: string; unit_system?: { temperature?: string } };
   connection: HassConnection;
   callWS<T>(message: Record<string, unknown> & { type: string }): Promise<T>;

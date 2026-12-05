@@ -37,6 +37,7 @@ async def async_setup_hub(hass: HomeAssistant, entry: AdlarConfigEntry) -> HubMa
     from .entities import entity_providers  # noqa: PLC0415 - lazy, see module docstring
     from .manager import HubManager  # noqa: PLC0415
     from .panel import async_acquire_panel, async_release_panel  # noqa: PLC0415
+    from .report import WeeklyReporter  # noqa: PLC0415
 
     runtime = entry.runtime_data
     if not has_hub(runtime.profile.features):
@@ -46,6 +47,10 @@ async def async_setup_hub(hass: HomeAssistant, entry: AdlarConfigEntry) -> HubMa
     runtime.hub = hub
     for platform, provider in entity_providers(hub):
         runtime.register_entity_provider(platform, provider)
+    if runtime.smart is not None:  # weekly report delivery (0.10.0)
+        reporter = WeeklyReporter(hass, entry, hub)
+        reporter.async_start()
+        entry.async_on_unload(reporter.async_stop)
     # release first: a failing registration (or a later setup step) must not leave this
     # entry counted as a panel user (on_unload callbacks also run after a failed setup)
     entry.async_on_unload(lambda: async_release_panel(hass, entry.entry_id))

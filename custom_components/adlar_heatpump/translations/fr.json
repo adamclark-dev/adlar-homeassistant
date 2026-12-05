@@ -245,6 +245,7 @@
               "adaptive_curve_fixed": "Copier une fois dans la courbe de l'app",
               "adaptive_curve_at_minus15": "Courbe de l'app : eau à −15 °C extérieur",
               "adaptive_curve_at_plus15": "Courbe de l'app : eau à +15 °C extérieur",
+              "adaptive_curve_autotune": "Courbe de chauffe auto-ajustable",
               "adaptive_pos_kp": "Kp : degrés d'eau par degré intérieur (K/K)",
               "adaptive_pos_ti": "Ti : temps d'intégration (heures)",
               "adaptive_pi_kp": "Kp : gain proportionnel",
@@ -267,6 +268,7 @@
               "adaptive_curve_fixed": "Copie une seule fois une courbe de chauffe fixe de la pompe à chaleur (H1–H8, L1–L8) dans les deux valeurs de la courbe de l'app. Ce champ revient ensuite à « — » ; rouvrez les options pour voir les nouvelles valeurs.",
               "adaptive_curve_at_minus15": "La courbe de l'app est une droite passant par cette valeur et celle à +15 °C. Remplie lors du choix Radiateurs (50) ou Plancher chauffant (35), tant que vous n'avez pas modifié la valeur vous-même. Trop froid par gel : 1–2 °C de plus. Plage 20–65 °C. Par défaut : 45 °C.",
               "adaptive_curve_at_plus15": "Remplie lors du choix Radiateurs (35) ou Plancher chauffant (27), tant que vous n'avez pas modifié la valeur vous-même. Trop froid par temps doux : 1–2 °C de plus. Plage 15–50 °C. Par défaut : 30 °C.",
+              "adaptive_curve_autotune": "Modes positionnels avec la courbe de l'app uniquement. Une fois par jour (juste après minuit), la courbe de l'app est ajustée selon ce que la régulation adaptative a dû corriger : au plus 1 °C par point et par jour, et jamais abaissée après une journée où une pièce a eu trop froid pendant plus d'une heure. Les changements figurent dans le statut adaptatif et déclenchent l'événement heating_curve_tuned. Par défaut : désactivé.",
               "adaptive_pos_kp": "La recommandation monte d'autant de degrés par degré manquant à l'intérieur. Plus élevé réagit plus vite, mais de façon moins stable. Radiateurs et Plancher chauffant utilisent toujours 3. Plage 1–8. Par défaut : 3.",
               "adaptive_pos_ti": "Vitesse à laquelle un écart intérieur persistant est corrigé ; plus court est plus rapide. Radiateurs utilisent 3 heures, Plancher chauffant 6 heures. Plage 1–12. Par défaut : 3.",
               "adaptive_pi_kp": "Intensité de la réaction de la recommandation à un écart intérieur. Plus élevé réagit plus vite, avec un risque de dépassement. À modifier seulement si vous connaissez la régulation PI. Plage 0,5–10. Par défaut : 5,0.",
@@ -1200,11 +1202,32 @@
               "valve_open": "Une vanne est entièrement ouverte",
               "valves_throttled": "Les vannes étranglent",
               "min_run": "Durée de marche minimale",
-              "min_off": "Durée d'arrêt minimale"
+              "min_off": "Durée d'arrêt minimale",
+              "cycle_guard": "Anti-cycles courts"
             }
           },
           "next_step_at": {
             "name": "Prochaine étape"
+          }
+        }
+      },
+      "hub_compressor_starts": {
+        "name": "Démarrages du compresseur (24 h)",
+        "state_attributes": {
+          "starts_2h": {
+            "name": "Démarrages (2 h)"
+          },
+          "median_run_min": {
+            "name": "Durée de marche médiane"
+          },
+          "median_off_min": {
+            "name": "Durée d'arrêt médiane"
+          },
+          "guard_active": {
+            "name": "Anti-cycles courts actif"
+          },
+          "guard_until": {
+            "name": "Anti-cycles courts jusqu'à"
           }
         }
       },

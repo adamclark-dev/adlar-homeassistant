@@ -38,7 +38,8 @@ STEP_TOLERANCE_MS: Final = 5_000
 
 # ``flow.reason`` keys (shared with the panel): ``disabled`` = hub switched off, ``off`` =
 # flow control off, ``min_run`` / ``min_off`` = a heat on/off request waits for the minimum
-# run / off time (set by :func:`heat_wait_reason`)
+# run / off time (set by :func:`heat_wait_reason`), ``cycle_guard`` = the cycle guard holds
+# heating off (0.10.0, :mod:`.cycling`)
 REASONS: Final = (
     "hold",
     "disabled",
@@ -49,6 +50,7 @@ REASONS: Final = (
     "valves_throttled",
     "min_run",
     "min_off",
+    "cycle_guard",
 )
 
 type HeatRequest = Literal["on", "off"]

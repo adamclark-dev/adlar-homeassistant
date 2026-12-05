@@ -21,6 +21,7 @@ import "./room-editor";
 import "./settings";
 import "./schedule-editor";
 import "./insights";
+import "./report";
 
 const ENTRY_KEY = "adlar-heating-panel:entry";
 
@@ -30,6 +31,7 @@ type View =
   | { name: "room"; roomId: string | null }
   | { name: "schedule"; roomId: string | null }
   | { name: "insights" }
+  | { name: "report" }
   | { name: "room-insights"; roomId: string };
 
 const RETRY_MIN_MS = 1000;
@@ -286,6 +288,7 @@ export class AdlarHeatingPanel extends LitElement {
       return { name: "schedule", roomId: parts[1] ? decodeURIComponent(parts[1]) : null };
     }
     if (parts[0] === "insights") return { name: "insights" };
+    if (parts[0] === "report") return { name: "report" };
     if (parts[0] === "room" && parts[1] && parts[2] === "insights") {
       return { name: "room-insights", roomId: decodeURIComponent(parts[1]) };
     }
@@ -342,6 +345,7 @@ export class AdlarHeatingPanel extends LitElement {
         label: "Insights",
         current: view.name === "insights" || view.name === "room-insights",
       },
+      { href: `${base}/report`, label: "Report", current: view.name === "report" },
       { href: `${base}/settings`, label: "Settings", current: view.name === "settings" },
     ];
     const entries = this._entries ?? [];
@@ -426,6 +430,12 @@ export class AdlarHeatingPanel extends LitElement {
           .isAdmin=${isAdmin}
           .basePath=${this._basePath}
         ></adlar-hub-insights>`;
+      case "report":
+        return html`<adlar-hub-report
+          .hass=${this.hass}
+          .entryId=${this._entryId}
+          .basePath=${this._basePath}
+        ></adlar-hub-report>`;
       case "room-insights":
         return html`<adlar-room-insights
           .hass=${this.hass}

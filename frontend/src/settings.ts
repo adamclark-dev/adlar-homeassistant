@@ -10,8 +10,19 @@ import type {
   HubSettings,
   HubStatus,
   OverrideDuration,
+  ReportDay,
 } from "./types";
 import { fireEvent } from "./util";
+
+const REPORT_DAYS: { value: ReportDay; label: string }[] = [
+  { value: "mon", label: "Monday" },
+  { value: "tue", label: "Tuesday" },
+  { value: "wed", label: "Wednesday" },
+  { value: "thu", label: "Thursday" },
+  { value: "fri", label: "Friday" },
+  { value: "sat", label: "Saturday" },
+  { value: "sun", label: "Sunday" },
+];
 
 type NumberKey = {
   [K in keyof HubSettings]: HubSettings[K] extends number ? K : never;
@@ -74,6 +85,10 @@ const PREHEAT_FIELDS: NumberField[] = [
 const PRICE_FIELDS: NumberField[] = [
   { key: "price_preheat_c", label: "Cheap-hour boost", unit: "°C", min: 0, max: 1, step: 0.1, help: "Added to rooms in comfort or pre-heat during cheap hours (never more than 1 °C above comfort)." },
   { key: "price_setback_c", label: "Expensive-hour setback", unit: "°C", min: 0, max: 5, step: 0.1, help: "Taken off rooms in eco or away during expensive hours (never below 12 °C or the holiday temperature). Comfort periods are never reduced." },
+];
+
+const CYCLE_GUARD_FIELDS: NumberField[] = [
+  { key: "cycle_guard_max_off_min", label: "Longest hold", unit: "min", min: 10, max: 240, step: 5, help: "Heating resumes after this at the latest." },
 ];
 
 const GROUPS: { title: string; fields: NumberField[] }[] = [
@@ -289,6 +304,64 @@ export class AdlarHubSettings extends LitElement {
     }
   }
 
+  /** Weekly report delivery: target, day and local time (0.10.0). */
+  private _renderReportDelivery(): TemplateResult {
+    const s = this._settings;
+    const notify = Object.keys(this.hass.services?.["notify"] ?? {})
+      .sort()
+      .map((name) => `notify.${name}`);
+    if (s.report_notify.startsWith("notify.") && !notify.includes(s.report_notify)) {
+      notify.unshift(s.report_notify); // keep a configured action that is not loaded right now
+    }
+    return html`<fieldset>
+      <legend>Weekly report</legend>
+      <p class="hint">
+        Every week a short summary (efficiency, cost, comfort and one recommendation) with a link
+        to the Report tab. The event <code>weekly_report</code> fires either way.
+      </p>
+      <div class="grid">
+        <div class="field">
+          <label for="s-report-notify">Send to</label>
+          <select
+            id="s-report-notify"
+            @change=${(e: Event) => this._set("report_notify", (e.target as HTMLSelectElement).value)}
+          >
+            <option value="" ?selected=${s.report_notify === ""}>Nobody (report tab only)</option>
+            <option value="persistent" ?selected=${s.report_notify === "persistent"}>
+              Home Assistant notification
+            </option>
+            ${notify.map(
+              (target) =>
+                html`<option value=${target} ?selected=${s.report_notify === target}>${target}</option>`,
+            )}
+          </select>
+        </div>
+        <div class="field">
+          <label for="s-report-day">Day</label>
+          <select
+            id="s-report-day"
+            @change=${(e: Event) =>
+              this._set("report_day", (e.target as HTMLSelectElement).value as ReportDay)}
+          >
+            ${REPORT_DAYS.map(
+              (d) => html`<option value=${d.value} ?selected=${s.report_day === d.value}>${d.label}</option>`,
+            )}
+          </select>
+        </div>
+        <div class="field">
+          <label for="s-report-time">Time</label>
+          <input
+            id="s-report-time"
+            type="time"
+            required
+            .value=${s.report_time}
+            @change=${(e: Event) => this._set("report_time", (e.target as HTMLInputElement).value)}
+          />
+        </div>
+      </div>
+    </fieldset>`;
+  }
+
   private _renderNumber(f: NumberField): TemplateResult {
     const id = `s-${f.key}`;
     return html`<div class="field">
@@ -373,6 +446,27 @@ export class AdlarHubSettings extends LitElement {
         )}
 
         <fieldset>
+          <legend>Fewer short cycles</legend>
+          <div class="toggle">
+            <span id="cycle-guard-label">Cycle guard</span>
+            ${renderSwitch({
+              id: "cycle-guard",
+              checked: s.cycle_guard,
+              disabled: !this.isAdmin || this._saving,
+              labelledby: "cycle-guard-label",
+              onChange: (checked) => this._set("cycle_guard", checked),
+            })}
+          </div>
+          <p class="hint">
+            After three compressor runs in a row shorter than the minimum run time, while every
+            room is within 0.3 °C of its target, space heating stays off at the end of the next run
+            until a room drops 0.3 °C below its target. The rooms coast on the house's warmth and
+            the compressor runs longer, fewer times. Never during boost or pre-heat.
+          </p>
+          <div class="grid">${CYCLE_GUARD_FIELDS.map((f) => this._renderNumber(f))}</div>
+        </fieldset>
+
+        <fieldset>
           <legend>Presence</legend>
           <adlar-picker
             kind="entity"
@@ -450,6 +544,8 @@ export class AdlarHubSettings extends LitElement {
             </div>`,
           )}
         </fieldset>
+
+        ${this._renderReportDelivery()}
       </fieldset>
       <div class="actions">
         <p role="status" class="muted">${this._message}</p>

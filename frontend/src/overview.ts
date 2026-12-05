@@ -252,8 +252,27 @@ export class AdlarHubOverview extends LitElement {
           ? html` · next step ${fmtTime(this.hass, next)}`
           : nothing}
       </p>
+      ${this._renderCycling()}
       ${this._renderAway()}
     </section>`;
+  }
+
+  private _renderCycling(): TemplateResult | typeof nothing {
+    const c = this.status?.cycling;
+    if (!c) return nothing;
+    const until = parseTime(c.guard_until);
+    const stats = [
+      `${c.starts_24h} compressor start${c.starts_24h === 1 ? "" : "s"} in 24 h`,
+      c.median_run_min !== null ? `median run ${fmtNum(this.hass, c.median_run_min, 0, "min")}` : null,
+      c.median_off_min !== null ? `off ${fmtNum(this.hass, c.median_off_min, 0, "min")}` : null,
+    ].filter((part): part is string => part !== null);
+    return html`<p class="flow muted cycling">
+      ${c.guard_active
+        ? html`<strong>Cycle guard: holding heating off${until
+            ? html` until ${fmtTime(this.hass, until)}`
+            : nothing}</strong> · `
+        : nothing}${stats.join(" · ")}
+    </p>`;
   }
 
   // ---- hot water (Fjord, read only) ----
@@ -513,6 +532,9 @@ export class AdlarHubOverview extends LitElement {
         <h3 id=${titleId}>${name}</h3>
         <span class="chip mode-${eff}">${MODE_LABEL[eff] ?? eff}</span>
         ${room.follow_area ? html`<span class="badge">From area</span>` : nothing}
+        ${rs?.trvs.some((t) => t.external_sensor?.active)
+          ? html`<span class="badge" title="The radiator valves regulate on the room sensor">External sensor</span>`
+          : nothing}
         <span class="flags">
           ${rs?.calling ? html`<span class="calling">${icon(mdiFire, "Calling for heat")}</span>` : nothing}
           ${rs?.window_open ? html`<span class="window">${icon(mdiWindowOpenVariant, "Window open")}</span>` : nothing}

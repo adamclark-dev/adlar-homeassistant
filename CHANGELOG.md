@@ -4,6 +4,62 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-05
+
+### Added
+
+- Heating hub: **room sensor in the TRVs**. Radiator valves that accept an external temperature
+  (Sonoff TRVZB on ZHA or Zigbee2MQTT) get the room sensor's temperature (on a 0.2 °C change and
+  at least every 30 minutes) and regulate on it instead of their radiator-side reading; their
+  setpoint compensation is off meanwhile. A stale or unavailable sensor, room off, the new room
+  setting *Use room sensor in the TRVs* off, the hub off or unload switch them back to their own
+  sensor. On by default for rooms with their own temperature sensor.
+- Heating hub: **cycle guard** (on by default, settings *Fewer short cycles*). After three
+  compressor runs in a row shorter than the minimum run time, while every room is within 0.3 °C
+  of its target, space heating stays off at the end of the next run until a room drops 0.3 °C
+  below target or *Longest hold* (60 min) passes. The house card shows compressor starts (24 h),
+  median run and off time and the guard; new diagnostic sensor *Compressor starts (24 h)*.
+- Adaptive control: **self-tuning heating curve** (option *Self-tuning heating curve* in the
+  adaptive section, off by default; positional modes with the app curve). Every representative
+  control cycle records the positional integral and the outdoor temperature (hourly, 14 days).
+  Just after local midnight the app curve moves by half the mean integral of the last 3 days
+  (when it is at least 0.5 °C) and, with 7 days of data and 4 K of outdoor spread, rotates by
+  half the fitted integral slope; at most 1 °C per point per day, within the app-curve limits,
+  bumpless (the integral takes over the change), and never lowered after a day on which a room
+  was more than 0.5 °C too cold for over an hour. Changes are written to the options, fire the
+  event `heating_curve_tuned` and are logged (last 30; last one in the adaptive status). The two
+  app-curve options now take tenths of a degree.
+- **Weekly report** (new *Report* tab in the Heating panel, websocket `adlar_heatpump/hub/report`
+  with `weeks_back` 0–7): the last 7 days against the 7 before: SCOP (energy-weighted), cost,
+  cost per kWh of heat, share of electricity in cheap hours, flow / return / outdoor
+  temperatures, compressor starts per day, defrost minutes, comfort per room, heating curve
+  changes, Fjord hot water (COP, electric heater share) and one recommendation (comfort first).
+  Daily statistics are kept for 60 days in a new Store `adlar_heatpump.<entry_id>.stats`.
+  Delivery in the hub settings (*Weekly report*: nobody, a Home Assistant notification or a
+  `notify.*` action; day and time, default Sunday 18:00) with the event `weekly_report`. A
+  delivery missed while Home Assistant was down is sent up to 12 hours late; at most one report
+  is sent in six days (also after changing the day or time).
+
+### Changed
+
+- Smart state Store version 1.2 (self-tuning curve state); migrated automatically.
+
+### Fixed
+
+- Heating panel *Insights* was very slow on a slow recorder (20–40 s): the trend charts (heat
+  demand, flow adjustment, flow / return / outdoor temperature, Fjord tank sensors) now read
+  long-term statistics (5-minute means for 24 hours, hourly means for 7 days) instead of raw
+  history, which is only used for sensors without statistics. Every chart appears as soon as its
+  own data arrives, and the results are cached for the browser session: switching tabs and
+  coming back is instant, with a background refresh every 5 minutes. Daily bars never read days
+  of raw history any more: a sensor without daily statistics shows today only, with a note.
+- Energy per day and the hot water card's *energy today* used the *External energy today*
+  sensor, which stays 0 without an external power meter. Without one they now use the heat
+  pump's own counters (Aurora: *Energy today*; Fjord: the energy total, daily change from its
+  statistics); the weekly report's daily statistics follow the same rule.
+- *Energy cost today* had no long-term statistics (no state class): it is now `total` with
+  `last_reset` at the daily reset, so the cost bars come from statistics.
+
 ## [0.9.1] - 2026-12-04
 
 ### Changed

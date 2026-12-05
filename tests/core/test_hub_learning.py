@@ -617,7 +617,13 @@ def test_migrate_real_v07_payload() -> None:
     assert "learning" not in V07_PAYLOAD["rooms"]["r1"]  # input not mutated
     config = HubConfig.from_dict(migrated["config"]).to_dict()
     assert config["rooms"] == [
-        {**V07_ROOM, "follow_area": False, "auto_created": False, "area_name": None}
+        {
+            **V07_ROOM,
+            "follow_area": False,
+            "auto_created": False,
+            "area_name": None,
+            "trv_external_sensor": "auto",
+        }
     ]
     assert config["holiday"] == V07_PAYLOAD["config"]["holiday"]
     assert config["settings"] == {
@@ -628,6 +634,11 @@ def test_migrate_real_v07_payload() -> None:
         "price_preheat_c": 0.5,
         "price_setback_c": 1.0,
         "auto_rooms": True,
+        "cycle_guard": True,
+        "cycle_guard_max_off_min": 60,
+        "report_notify": "",
+        "report_day": "sun",
+        "report_time": "18:00",
     }
     assert migrated["flow"] == V07_PAYLOAD["flow"]
     runtime = migrated["rooms"]["r1"]

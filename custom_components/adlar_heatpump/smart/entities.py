@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
@@ -74,6 +75,8 @@ class SmartSensorDef:
     options: tuple[str, ...] | None = None
     enabled_default: bool = True
     unrecorded: bool = False
+    # state_class total with last_reset = local midnight (a daily total that resets then)
+    daily_reset: bool = False
 
 
 SENSORS: tuple[SmartSensorDef, ...] = (
@@ -109,12 +112,16 @@ SENSORS: tuple[SmartSensorDef, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         precision=2,
     ),
+    # monetary allows only state_class total (HA 2026.11 DEVICE_CLASS_STATE_CLASSES); the daily
+    # reset is announced with last_reset so it gets long-term statistics (0.10.0)
     SmartSensorDef(
         key="energy_cost_daily",
         group=GROUP_COST,
         unit=CURRENCY,
         device_class=SensorDeviceClass.MONETARY,
+        state_class=SensorStateClass.TOTAL,
         precision=2,
+        daily_reset=True,
     ),
     # prices
     SmartSensorDef(
@@ -400,6 +407,12 @@ class SmartSensor(SmartEntity, SensorEntity):
             self._attr_options = list(defn.options)
         if defn.unrecorded:
             self._unrecorded_attributes = frozenset({MATCH_ALL})
+        self._daily_reset = defn.daily_reset
+
+    @property
+    def last_reset(self) -> datetime | None:
+        """Start of today's daily total (state_class total): set when the daily reset ran."""
+        return self.manager.daily_reset_at if self._daily_reset else None
 
     @property
     def native_value(self) -> Any:

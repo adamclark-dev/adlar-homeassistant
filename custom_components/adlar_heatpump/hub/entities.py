@@ -4,7 +4,8 @@ House entities (on the heat pump device): the *Heating hub* and *Holiday mode* s
 heat demand, demand room and flow adjustment sensors and (with presence entities configured)
 the *Someone home* binary sensor. Per room (a device per room, via the heat pump): a
 climate entity, *Calling for heat* and *Window open* binary sensors, a *Valve* sensor and a
-diagnostic *Heat-up rate* sensor (learned °C/h, 0.8.0).
+diagnostic *Heat-up rate* sensor (learned °C/h, 0.8.0). 0.10.0: diagnostic *Compressor starts
+(24 h)* house sensor (median run / off time and the cycle guard as attributes).
 Rooms created later are added through the platforms' remembered ``async_add_entities``.
 """
 
@@ -37,7 +38,13 @@ from homeassistant.helpers.entity import Entity
 
 from ..const import DOMAIN, MANUFACTURER
 from ..core.hub.model import ROOM_TEMP_MAX, ROOM_TEMP_MIN, Room
-from .const import HOLIDAY_KEY, SOMEONE_HOME_KEY, room_device_identifier, room_unique_id
+from .const import (
+    COMPRESSOR_STARTS_KEY,
+    HOLIDAY_KEY,
+    SOMEONE_HOME_KEY,
+    room_device_identifier,
+    room_unique_id,
+)
 from .manager import iso_from_ms
 
 if TYPE_CHECKING:
@@ -232,6 +239,40 @@ class FlowAdjustmentSensor(HouseEntity, SensorEntity):
             "next_step_at": iso_from_ms(self.hub.flow.next_step_at(self.hub.settings))
             if self.hub.flow_active
             else None,
+        }
+
+    def _snapshot(self) -> Any:
+        return (self.native_value, repr(self.extra_state_attributes))
+
+
+class CompressorStartsSensor(HouseEntity, SensorEntity):
+    """Compressor starts in the last 24 hours (diagnostic)."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, hub: HubManager) -> None:
+        """Initialise."""
+        super().__init__(hub, COMPRESSOR_STARTS_KEY)
+
+    @property
+    def native_value(self) -> int:
+        """Starts in the last 24 h."""
+        return int(self.hub.cycling_status()["starts_24h"])
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Starts in the last 2 h, median run / off time (last 10 runs) and the cycle guard."""
+        status = self.hub.cycling_status()
+        return {
+            key: status[key]
+            for key in (
+                "starts_2h",
+                "median_run_min",
+                "median_off_min",
+                "guard_active",
+                "guard_until",
+            )
         }
 
     def _snapshot(self) -> Any:
@@ -530,7 +571,12 @@ def _provider(hub: HubManager, platform: Platform) -> Callable[[AdlarConfigEntry
             entities.append(SomeoneHomeSensor(hub))
         elif platform == Platform.SENSOR:
             entities.extend(
-                (HeatDemandSensor(hub), DemandRoomSensor(hub), FlowAdjustmentSensor(hub))
+                (
+                    HeatDemandSensor(hub),
+                    DemandRoomSensor(hub),
+                    FlowAdjustmentSensor(hub),
+                    CompressorStartsSensor(hub),
+                )
             )
         for room in hub.config.rooms:
             entities.extend(room_entities(hub, room, platform))

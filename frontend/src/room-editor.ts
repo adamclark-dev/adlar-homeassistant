@@ -51,6 +51,7 @@ const newRoom = (): Room => ({
   follow_area: false,
   auto_created: false,
   area_name: null,
+  trv_external_sensor: "auto",
 });
 
 type DeviceFields = Pick<Room, "trvs" | "temperature_sensor" | "window_sensors" | "valve_entities">;
@@ -336,6 +337,23 @@ export class AdlarRoomEditor extends LitElement {
     </div>`;
   }
 
+  private _renderExternalStatus(): TemplateResult | typeof nothing {
+    const rs = this.status?.rooms.find((r) => r.id === this.roomId);
+    const trvs = rs?.trvs ?? [];
+    if (!trvs.length) return nothing;
+    return html`<ul class="hint external-status">
+      ${trvs.map((t) => {
+        const ext = t.external_sensor;
+        const text = !ext?.supported
+          ? "no external sensor input"
+          : ext.active
+            ? "uses the room sensor"
+            : "uses its own sensor";
+        return html`<li>${t.name || entityName(this.hass, t.entity_id)}: ${text}</li>`;
+      })}
+    </ul>`;
+  }
+
   private _renderFollow(): TemplateResult {
     const r = this._room;
     const disabled = !this.isAdmin || this._saving;
@@ -616,6 +634,26 @@ export class AdlarRoomEditor extends LitElement {
               disabled,
               labelledby: "comp-label",
               onChange: (checked) => this._patch({ trv_compensation: checked }),
+            })}
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <span id="external-label" class="label">Use room sensor in the TRVs</span>
+              <p id="external-help" class="hint">
+                Valves that accept an external temperature (for example Sonoff TRVZB) regulate on
+                the room sensor instead of their own reading next to the radiator; compensation is
+                then not needed. Falls back to the valve's own sensor when the room sensor is
+                unavailable or has not reported for 3 hours.
+              </p>
+              ${this._renderExternalStatus()}
+            </div>
+            ${renderSwitch({
+              id: "external-sensor",
+              checked: (r.trv_external_sensor ?? "auto") === "auto",
+              disabled,
+              labelledby: "external-label",
+              onChange: (checked) => this._patch({ trv_external_sensor: checked ? "auto" : "off" }),
             })}
           </div>
         </fieldset>

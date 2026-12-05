@@ -18,10 +18,16 @@ from ..const import DOMAIN, EVENT_ADLAR as _EVENT_ADLAR
 EVENT_ADLAR: Final = _EVENT_ADLAR
 
 STORE_VERSION: Final = 1
+# minor 2 (0.10.0): the adaptive state holds the self-tuning curve (``curve_autotune``)
+STORE_MINOR_VERSION: Final = 2
 # 2 (0.9.1): SCOP history dropped once (it was built from biased instantaneous samples)
 HISTORY_STORE_VERSION: Final = 2
 SAVE_DELAY: Final = 60  # seconds (debounced Store writes)
 HISTORY_SAVE_DELAY: Final = 600  # seconds (rolling COP + SCOP history Store)
+# daily statistics for the weekly report (0.10.0)
+STATS_STORE_VERSION: Final = 1
+STATS_SAVE_DELAY: Final = 600  # seconds
+STATS_INTERVAL: Final = timedelta(minutes=1)
 
 
 def smart_store_key(entry_id: str) -> str:
@@ -32,6 +38,11 @@ def smart_store_key(entry_id: str) -> str:
 def history_store_key(entry_id: str) -> str:
     """Store key of the (large, slowly changing) rolling COP + SCOP history."""
     return f"{DOMAIN}.{entry_id}.history"
+
+
+def stats_store_key(entry_id: str) -> str:
+    """Store key of the daily statistics (weekly report, 60 days)."""
+    return f"{DOMAIN}.{entry_id}.stats"
 
 
 # Timer periods (same as the TS services)
@@ -256,8 +267,10 @@ OPTION_DEFS: Final[tuple[OptionDef, ...]] = (
         "none",
         ("none", *(f"hh{i}" for i in range(1, 9)), *(f"hl{i}" for i in range(1, 9))),
     ),
-    _n("adaptive_curve_at_minus15", SECTION_ADAPTIVE, 45, 20, 65, 1, "°C"),
-    _n("adaptive_curve_at_plus15", SECTION_ADAPTIVE, 30, 15, 50, 1, "°C"),
+    # step 0.1 (0.10.0): the self-tuning curve moves the points in tenths of a degree
+    _n("adaptive_curve_at_minus15", SECTION_ADAPTIVE, 45, 20, 65, 0.1, "°C"),
+    _n("adaptive_curve_at_plus15", SECTION_ADAPTIVE, 30, 15, 50, 0.1, "°C"),
+    _b("adaptive_curve_autotune", SECTION_ADAPTIVE, False),
     _n("adaptive_pos_kp", SECTION_ADAPTIVE, 3, 1, 8, 0.5),
     _n("adaptive_pos_ti", SECTION_ADAPTIVE, 3, 1, 12, 0.5, "h"),
     _n("adaptive_pi_kp", SECTION_ADAPTIVE, 5.0, 0.5, 10.0, 0.1),

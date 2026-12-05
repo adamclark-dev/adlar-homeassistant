@@ -7,8 +7,9 @@ from typing import Final
 
 from ..const import DOMAIN
 
-# 2: schedules, presence, holiday (0.7.0); 3: learning (0.8.0); 4: rooms from areas (0.9.0)
-HUB_STORE_VERSION: Final = 4
+# 2: schedules, presence, holiday (0.7.0); 3: learning (0.8.0); 4: rooms from areas (0.9.0);
+# 5: TRV external sensor, compressor cycles and cycle guard (0.10.0)
+HUB_STORE_VERSION: Final = 5
 HUB_SAVE_DELAY: Final = 2  # seconds (debounced Store writes)
 EVALUATE_DELAY: Final = 1.0  # seconds after a watched entity changed
 FIRST_EVALUATE_DELAY: Final = 15.0  # seconds after start (other integrations still loading)
@@ -33,6 +34,9 @@ PANEL_FILE: Final = "adlar-heating-panel.js"
 # bus event types (``adlar_heatpump_event``)
 EVENT_HUB_HEAT_ON: Final = "hub_heat_on"
 EVENT_HUB_HEAT_OFF: Final = "hub_heat_off"
+
+# house entity key of the compressor starts sensor (0.10.0)
+COMPRESSOR_STARTS_KEY: Final = "hub_compressor_starts"
 
 
 def hub_store_key(entry_id: str) -> str:
@@ -67,6 +71,7 @@ WATER_HEATER_ENTITY_KEYS: Final[dict[str, tuple[str, str]]] = {
     "setpoint": ("number", "compressor_setpoint"),  # not an entity on current profiles
     "power": ("sensor", "total_power"),
     "energy": ("sensor", "energy_total"),
+    # default only: the hub takes the smart manager's daily_energy_keys() (0.10.0)
     "energy_today": ("sensor", "external_energy_daily"),
     "cost_today": ("sensor", "energy_cost_daily"),
     "cop_7d": ("sensor", "hot_water_cop_7d"),
@@ -84,6 +89,7 @@ HOUSE_ENTITY_KEYS: Final[dict[str, tuple[str, ...]]] = {
     "flow_temp": ("outlet_temperature",),
     "return_temp": ("inlet_temperature",),
     "outdoor_temp": ("ambient_temperature",),
-    "energy_today": ("external_energy_daily", "energy_today"),
+    # default only: the hub takes the smart manager's daily_energy_keys() (0.10.0)
+    "energy_today": ("energy_today", "external_energy_daily"),
     "cost_today": ("energy_cost_daily",),
 }

@@ -169,6 +169,7 @@ const REASON_TEXT: Record<string, string> = {
   deficit: "Following the weighted room deficit",
   disabled: "Hub disabled",
   off: "Flow control off",
+  cycle_guard: "Cycle guard: holding heating off so the compressor runs longer, fewer times",
 };
 
 export const reasonText = (reason: string | null | undefined): string =>

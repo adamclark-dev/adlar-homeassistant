@@ -65,6 +65,23 @@ up to 30 minutes, :class:`..core.hub.trv.TrvBackoff`; reset on success or when i
 HVAC mode / setpoint) with warning ``trv_not_responding``; only the first failure is logged as
 a warning. Warning ``heating_curve_active`` while adaptive control applies its setpoint but the
 heat pump's own heating curve (DPS 13) is on and overrides it.
+
+0.10.0, TRV external sensor (:mod:`..core.hub.external`): in a room with ``trv_external_sensor:
+auto``, a fresh temperature sensor of its own (not one on a TRV) and mode other than off, every
+TRV with an external-sensor number (Sonoff TRVZB on ZHA / Zigbee2MQTT) gets the room temperature
+written (>= 0.2 °C change or every 30 min, not while the window is open) and is switched to its
+external sensor; while it is, its setpoint is the room target (no compensation). A stale or
+unavailable sensor, room off / deleted, ``off``, hub disabled or unload switch it back to its
+internal sensor (best effort) and compensation resumes. Writes share the TRV back-off (keyed by
+the value entity). Which TRVs the hub switched is persisted (``external_managed``).
+
+0.10.0, compressor cycles (:mod:`..core.hub.cycling`): the heat pump's compressor state is
+tracked on every coordinator update (``cycling`` status, *Compressor starts (24 h)* sensor,
+:attr:`HubManager.cycling` for the weekly report). The cycle guard (``cycle_guard``) keeps space
+heating off at the end of a run after three short runs while every room is comfortable, through
+the same heat on/off path (``min_run`` / ``min_off`` apply), until a room is more than 0.3 °C
+below its target, a room boosts / pre-heats or ``cycle_guard_max_off_min`` passed (flow reason
+``cycle_guard``). Store v5.
 """
 
 from __future__ import annotations
@@ -133,8 +150,25 @@ from ..core.hub.areas import (
     area_snapshot,
     sync_rooms,
 )
+from ..core.hub.cycling import (
+    CompressorCycles,
+    CycleGuard,
+    guard_may_engage,
+    guard_release_reason,
+)
 from ..core.hub.demand import DemandResult, house_demand, weighted_indoor
 from ..core.hub.errors import HubValidationError
+from ..core.hub.external import (
+    ExternalEntities,
+    ExternalInfo,
+    ExternalPlan,
+    ExternalRuntime,
+    mode_from_state,
+    pick_external_entities,
+    plan_external,
+    read_options,
+    select_option,
+)
 from ..core.hub.flow import FlowState, flow_step, heat_request, heat_wait_reason
 from ..core.hub.learning import RateEstimate, RoomLearning
 from ..core.hub.model import Holiday, HubConfig, HubSettings, Room, migrate_stored
@@ -309,6 +343,30 @@ def find_valve_entity(hass: HomeAssistant, trv_entity_id: str) -> str | None:
     return best[1] if best else None
 
 
+def find_external_entities(hass: HomeAssistant, trv_entity_id: str) -> ExternalEntities | None:
+    """Same-device external-sensor entities of a TRV (None when it has no value number)."""
+    registry = er.async_get(hass)
+    entry = registry.async_get(trv_entity_id)
+    if entry is None or entry.device_id is None:
+        return None
+    return pick_external_entities(
+        [
+            (
+                other.entity_id,
+                other.domain,
+                (
+                    other.entity_id.split(".", 1)[1],
+                    other.unique_id,
+                    other.original_name or "",
+                    other.translation_key or "",
+                ),
+            )
+            for other in er.async_entries_for_device(registry, entry.device_id)
+            if other.entity_id != trv_entity_id and other.disabled_by is None
+        ]
+    )
+
+
 def conflict_name(hass: HomeAssistant, trv_entity_id: str) -> str | None:
     """Display name of another integration controlling this TRV (``TrvStatus.conflict``)."""
     platform = detect_conflict(hass, trv_entity_id)
@@ -391,6 +449,10 @@ class HubManager:
         self._water_unsubs: list[CALLBACK_TYPE] = []
         self._lock = asyncio.Lock()
         self._started = False
+        self.cycles = CompressorCycles()
+        self.guard = CycleGuard()
+        self._external: dict[str, ExternalRuntime] = {}  # per TRV entity id
+        self._external_status: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ properties
 
@@ -406,6 +468,11 @@ class HubManager:
             config_entry_id=self.entry.entry_id, device_info=self.coordinator.device_info
         )
         return device.id
+
+    @property
+    def cycling(self) -> CompressorCycles | None:
+        """Compressor cycle tracker (read only for other modules, e.g. the weekly report)."""
+        return self.cycles
 
     @property
     def settings(self) -> HubSettings:
@@ -501,6 +568,11 @@ class HubManager:
                 for room_id, rt in self.rooms_rt.items()
                 if self.config.room(room_id) is not None
             },
+            "cycles": self.cycles.to_dict(),
+            "cycle_guard": self.guard.to_dict(),
+            "external_managed": sorted(
+                entity_id for entity_id, ext in self._external.items() if ext.managed
+            ),
         }
 
     @callback
@@ -510,6 +582,13 @@ class HubManager:
     def _restore(self, data: Mapping[str, Any]) -> None:
         self.config = HubConfig.from_dict(data.get("config"))
         self.flow = FlowState.from_dict(data.get("flow"))
+        self.cycles = CompressorCycles.from_dict(data.get("cycles"))
+        self.guard = CycleGuard.from_dict(data.get("cycle_guard"))
+        managed = data.get("external_managed")
+        if isinstance(managed, list):
+            for entity_id in managed:
+                if isinstance(entity_id, str):
+                    self._external_rt(entity_id).managed = True
         rooms = data.get("rooms")
         if not isinstance(rooms, Mapping):
             return
@@ -546,7 +625,7 @@ class HubManager:
         self._resubscribe()
         self._start_flow_timer()
         self._unsubs.append(async_track_time_interval(self.hass, self._async_tick, TICK_INTERVAL))
-        self._unsubs.append(self.coordinator.async_add_listener(self._notify_status))
+        self._unsubs.append(self.coordinator.async_add_listener(self._on_coordinator_update))
         if self.smart is not None:
             self._unsubs.append(self.smart.async_add_listener(self._notify_status))
         self._resubscribe_water_heaters()
@@ -599,6 +678,7 @@ class HubManager:
             self._water_unsubs.pop()()
         if self.smart is not None:
             self.smart.set_hub_input(None)
+        await self._async_restore_external_sensors()
         await self._store.async_save(self._data_to_save())
 
     @callback
@@ -844,6 +924,8 @@ class HubManager:
         states: list[RoomState] = []
         statuses: list[dict[str, Any]] = []
         writes: list[tuple[str, TrvCommand]] = []
+        external_writes: list[tuple[str, ExternalInfo, ExternalPlan]] = []
+        seen_trvs: set[str] = set()
         due: list[float] = []
         valve_rooms = 0  # heated rooms with TRVs under valve-led flow control
         no_valve_rooms: list[str] = []
@@ -851,6 +933,7 @@ class HubManager:
         house_away = not self.house_home
         outdoor = self._outdoor_temperature(now)
         levels = self._price_levels()
+        self._observe_compressor(now)
         self.price_level = level_at(levels, now)
         price_on = settings.price_aware and self.price_level is not None
         if settings.price_aware and self.price_level is None and self.config.rooms:
@@ -939,9 +1022,26 @@ class HubManager:
                 upcoming=upcoming,
             )
 
-            compensate = room.trv_compensation and sensor is not None
+            use_external = (
+                self.config.enabled
+                and room.trv_external_sensor == "auto"
+                and room.mode != "off"
+                and sensor is not None
+                and self._sensor_usable_for_trvs(room, now)
+            )
             trv_status: list[dict[str, Any]] = []
             for trv in trvs:
+                seen_trvs.add(trv.entity_id)
+                external_active = self._plan_external_sensor(
+                    trv.entity_id,
+                    use=use_external,
+                    room_temperature=sensor,
+                    hold=state.target is None,
+                    now=now,
+                    writes=external_writes,
+                    due=due,
+                )
+                compensate = room.trv_compensation and sensor is not None and not external_active
                 conflict = conflict_name(self.hass, trv.entity_id)
                 if conflict is not None:
                     warnings.append(
@@ -978,7 +1078,14 @@ class HubManager:
                         self._trv_commands[trv.entity_id] = plan.command
                     if plan.retry_at_ms is not None:
                         due.append(plan.retry_at_ms)
-                trv_status.append(self._trv_status(trv, valves[trv.entity_id], conflict))
+                trv_status.append(
+                    self._trv_status(
+                        trv,
+                        valves[trv.entity_id],
+                        conflict,
+                        self._external_status.get(trv.entity_id),
+                    )
+                )
             if (
                 self.config.enabled
                 and settings.flow_control == "valve_led"
@@ -989,6 +1096,24 @@ class HubManager:
                 if not known:
                     no_valve_rooms.append(room.id)
             statuses.append(self._room_status_dict(room, rt, state, trv_status))
+
+        # TRVs the hub switched to their external sensor that left every room: switch them back
+        for entity_id, ext in list(self._external.items()):
+            if entity_id in seen_trvs:
+                continue
+            if ext.managed:
+                self._plan_external_sensor(
+                    entity_id,
+                    use=False,
+                    room_temperature=None,
+                    hold=True,
+                    now=now,
+                    writes=external_writes,
+                    due=due,
+                )
+            else:
+                self._external.pop(entity_id, None)
+                self._external_status.pop(entity_id, None)
 
         # one house warning when no valve reports its position at all (TRV model limitation)
         if no_valve_rooms and len(no_valve_rooms) == valve_rooms:
@@ -1013,6 +1138,12 @@ class HubManager:
         if writes:
             self.entry.async_create_task(
                 self.hass, self._async_write_trvs(writes), "adlar_heatpump hub TRV writes"
+            )
+        if external_writes:
+            self.entry.async_create_task(
+                self.hass,
+                self._async_write_external_sensors(external_writes),
+                "adlar_heatpump hub TRV external sensor writes",
             )
         self._schedule_due(min(due) if due else None, now)
         self._notify()
@@ -1089,6 +1220,25 @@ class HubManager:
             )
         return value
 
+    def _sensor_usable_for_trvs(self, room: Room, now: float) -> bool:
+        """Return whether the room sensor is fresh and not on one of its TRVs."""
+        if room.temperature_sensor is None:
+            return False
+        state = self.hass.states.get(room.temperature_sensor)
+        if state is None or read_state(self.hass, SOURCE_INDOOR, state) is None:
+            return False
+        if now - reported_ms(state) > SENSOR_STALE_MS:
+            return False
+        registry = er.async_get(self.hass)
+        sensor_entry = registry.async_get(room.temperature_sensor)
+        if sensor_entry is None or sensor_entry.device_id is None:
+            return True
+        return not any(
+            (trv_entry := registry.async_get(trv)) is not None
+            and trv_entry.device_id == sensor_entry.device_id
+            for trv in room.trvs
+        )
+
     def _window_raw(self, room: Room) -> bool:
         return any(
             (state := self.hass.states.get(entity_id)) is not None and state.state == STATE_ON
@@ -1147,6 +1297,228 @@ class HubManager:
             _LOGGER.info("Heating hub: %s responds again", entity_id)
             self._schedule_evaluate(EVALUATE_DELAY)
 
+    # ---- TRV external sensor
+
+    def _external_rt(self, trv_entity_id: str) -> ExternalRuntime:
+        return self._external.setdefault(trv_entity_id, ExternalRuntime())
+
+    def _external_info(self, entities: ExternalEntities) -> ExternalInfo:
+        """Read the state of a TRV's external-sensor entities (min / max in °C)."""
+        value_state = self.hass.states.get(entities.value)
+        available = value_state is not None and value_state.state != STATE_UNAVAILABLE
+        attrs = value_state.attributes if value_state is not None else {}
+        mode: bool | None = None
+        mode_entity = entities.enable or entities.select
+        if mode_entity is not None:
+            mode_state = self.hass.states.get(mode_entity)
+            if mode_state is None or mode_state.state == STATE_UNAVAILABLE:
+                available = False
+            elif mode_state.state != STATE_UNKNOWN:
+                mode = mode_from_state(
+                    entities, mode_state.state, read_options(mode_state.attributes)
+                )
+        step = _float(attrs.get("step"))
+        return ExternalInfo(
+            entities=entities,
+            available=available,
+            mode=mode,
+            min_value=self._to_celsius(attrs.get("min")) or 0.0,
+            max_value=self._to_celsius(attrs.get("max")) or 99.9,
+            step=step if step and step > 0 else 0.1,
+        )
+
+    def _plan_external_sensor(
+        self,
+        trv_entity_id: str,
+        *,
+        use: bool,
+        room_temperature: float | None,
+        hold: bool,
+        now: float,
+        writes: list[tuple[str, ExternalInfo, ExternalPlan]],
+        due: list[float],
+    ) -> bool:
+        """Plan the external-sensor writes of a TRV; returns whether it uses the room sensor."""
+        entities = find_external_entities(self.hass, trv_entity_id)
+        rt = self._external.get(trv_entity_id)
+        if entities is None:
+            self._external_status.pop(trv_entity_id, None)
+            if rt is not None and not rt.managed:
+                self._external.pop(trv_entity_id, None)
+            return False
+        rt = self._external_rt(trv_entity_id)
+        info = self._external_info(entities)
+        blocked = self._trv_backoff.blocked_until(entities.value, now)
+        plan = plan_external(
+            info, rt, use=use, room_temperature=room_temperature, hold=hold, now_ms=now
+        )
+        if not use and info.available and (not entities.has_mode or info.mode is False):
+            if rt.managed:
+                _LOGGER.info(
+                    "Heating hub: %s uses its internal temperature sensor again", trv_entity_id
+                )
+            rt.managed = False
+            rt.value_c = rt.written_ms = None
+        if blocked is not None and (plan.value is not None or plan.mode is not None):
+            due.append(blocked)
+        elif plan.value is not None or plan.mode is not None:
+            if plan.value is not None:
+                rt.value_attempt_ms = now
+            if plan.mode is not None:
+                rt.mode_attempt_ms = now
+            writes.append((trv_entity_id, info, plan))
+        if plan.retry_at_ms is not None:
+            due.append(plan.retry_at_ms)
+        self._external_status[trv_entity_id] = {
+            "supported": True,
+            "active": plan.active,
+            "last_written": iso_from_ms(rt.written_ms) if use else None,
+        }
+        return plan.active
+
+    async def _async_write_external_sensors(
+        self, writes: list[tuple[str, ExternalInfo, ExternalPlan]]
+    ) -> None:
+        await asyncio.gather(
+            *(self._async_write_external(trv, info, plan) for trv, info, plan in writes)
+        )
+
+    async def _async_write_external(
+        self, trv_entity_id: str, info: ExternalInfo, plan: ExternalPlan
+    ) -> bool:
+        """Write the value, then the mode; True when everything was written."""
+        entities = info.entities
+        rt = self._external_rt(trv_entity_id)
+        try:
+            async with asyncio.timeout(TRV_WRITE_TIMEOUT):
+                if plan.value is not None:
+                    await self.hass.services.async_call(
+                        "number",
+                        "set_value",
+                        {ATTR_ENTITY_ID: entities.value, "value": self._from_celsius(plan.value)},
+                        blocking=True,
+                    )
+                    first = rt.written_ms is None
+                    rt.value_c = plan.value
+                    rt.written_ms = _now_ms()
+                    rt.managed = True
+                    log = _LOGGER.info if first else _LOGGER.debug
+                    log(
+                        "Heating hub: %s external temperature %.1f °C (%s)",
+                        trv_entity_id,
+                        plan.value,
+                        entities.value,
+                    )
+                if plan.mode is not None:
+                    await self._async_write_external_mode(entities, plan.mode)
+                    if plan.mode:
+                        rt.managed = True
+                        _LOGGER.info(
+                            "Heating hub: %s now regulates on the room temperature",
+                            trv_entity_id,
+                        )
+                    else:
+                        rt.managed = False
+                        rt.value_c = rt.written_ms = None
+                        _LOGGER.info(
+                            "Heating hub: %s switched back to its internal temperature sensor",
+                            trv_entity_id,
+                        )
+        except Exception as err:  # noqa: BLE001 - one failing TRV must not stop the others
+            failures = self._trv_backoff.failed(entities.value, _now_ms())
+            log = _LOGGER.warning if failures == 1 else _LOGGER.debug
+            log(
+                "Heating hub: writing the external sensor of %s failed (%d times): %s",
+                trv_entity_id,
+                failures,
+                err,
+            )
+            self._schedule_evaluate(EVALUATE_DELAY)
+            return False
+        self._trv_backoff.reset(entities.value)
+        if (status := self._external_status.get(trv_entity_id)) is not None:
+            status["last_written"] = iso_from_ms(rt.written_ms)
+        self._schedule_save()
+        self._schedule_evaluate(EVALUATE_DELAY)
+        self._notify_status()
+        return True
+
+    async def _async_write_external_mode(self, entities: ExternalEntities, external: bool) -> None:
+        if entities.enable is not None:
+            await self.hass.services.async_call(
+                "switch",
+                "turn_on" if external else "turn_off",
+                {ATTR_ENTITY_ID: entities.enable},
+                blocking=True,
+            )
+            return
+        if entities.select is None:
+            return
+        state = self.hass.states.get(entities.select)
+        options = read_options(state.attributes) if state is not None else ()
+        option = select_option(options, external)
+        if option is None:
+            raise HomeAssistantError(
+                f"{entities.select} has no {'external' if external else 'internal'} option"
+            )
+        await self.hass.services.async_call(
+            "select",
+            "select_option",
+            {ATTR_ENTITY_ID: entities.select, "option": option},
+            blocking=True,
+        )
+
+    async def _async_restore_external_sensors(self) -> None:
+        """Unload: switch every TRV the hub manages back to its internal sensor (best effort)."""
+        tasks = []
+        for trv_entity_id, rt in self._external.items():
+            if not rt.managed:
+                continue
+            entities = find_external_entities(self.hass, trv_entity_id)
+            if entities is None or not entities.has_mode:
+                rt.managed = False
+                continue
+            info = self._external_info(entities)
+            if not info.available:
+                continue  # stays managed: switched back at the next start if no longer used
+            tasks.append(self._async_write_external(trv_entity_id, info, ExternalPlan(mode=False)))
+        if not tasks:
+            return
+        try:
+            async with asyncio.timeout(TRV_WRITE_TIMEOUT):
+                await asyncio.gather(*tasks)
+        except TimeoutError:
+            _LOGGER.warning("Heating hub: switching TRVs back to their internal sensor timed out")
+
+    # ---- compressor cycles
+
+    def _compressor_running(self) -> bool | None:
+        """Compressor running (DPS 27), else compressor frequency > 0; None when unknown."""
+        if not self.coordinator.connected:
+            return None
+        running = self.coordinator.get_value("compressor")
+        if isinstance(running, bool):
+            return running
+        frequency = _float(self.coordinator.get_value("compressor_frequency"))
+        return frequency > 0 if frequency is not None else None
+
+    def _observe_compressor(self, now: float) -> str | None:
+        change = self.cycles.observe(self._compressor_running(), now)
+        if change is not None:
+            _LOGGER.debug("%s: compressor %s", self.entry.title, change)
+            self._schedule_save()
+        return change
+
+    @callback
+    def _on_coordinator_update(self) -> None:
+        """Heat pump update: track compressor starts / stops, push the status."""
+        if self._started and self._observe_compressor(_now_ms()) is not None:
+            # a run ended / started: the cycle guard may act now
+            self._schedule_evaluate(EVALUATE_DELAY)
+            self._notify()
+            return
+        self._notify_status()
+
     def _heat_pump_mode(self) -> tuple[bool, str | None, bool] | None:
         """(space heating runs, space component, hot water part) or None when unknown."""
         climate = self.coordinator.profile.climate
@@ -1172,6 +1544,10 @@ class HubManager:
         self._wait_reason = None
         if space == "cool" and self.flow_active:
             warnings.append({"key": "heat_pump_cooling"})
+        if self.guard.active and (
+            not self.flow_active or not self.settings.cycle_guard or space == "cool"
+        ):
+            self._release_guard("disabled")
         if not self.flow_active:
             # give back heating the hub switched off, once it has been off for min_off (the
             # 60 s tick re-evaluates until then)
@@ -1182,6 +1558,9 @@ class HubManager:
                 and now - self.flow.heat_changed_ms >= self.settings.min_off_min * 60_000
             ):
                 await self._async_switch_heat("on", space, dhw, now, "hub_inactive")
+            return
+        if await self._async_cycle_guard(now, running, space, dhw):
+            self._wait_reason = "cycle_guard"
             return
         request = heat_request(self.flow, self.room_states, self.settings, now, space=space)
         if request is not None:
@@ -1198,6 +1577,63 @@ class HubManager:
         ):
             # switched off (or hot water only) by the user: the hub does not switch it on
             warnings.append({"key": "dhw_only" if dhw else "heat_pump_off"})
+
+    def _boost_or_preheat(self) -> bool:
+        return any(state.effective_mode in ("boost", "preheat") for state in self.room_states)
+
+    @callback
+    def _release_guard(self, reason: str) -> None:
+        _LOGGER.info(
+            "%s: heating hub cycle guard ends (%s); heating resumes normally",
+            self.entry.title,
+            reason,
+        )
+        self.guard.release()
+        self._schedule_save()
+
+    async def _async_cycle_guard(
+        self, now: float, running: bool, space: str | None, dhw: bool
+    ) -> bool:
+        """Run the cycle guard; True while it holds space heating off."""
+        settings = self.settings
+        if not settings.cycle_guard or space == "cool":
+            return False
+        if self.guard.active:
+            reason = guard_release_reason(
+                self.guard,
+                self.room_states,
+                now_ms=now,
+                boost_or_preheat=self._boost_or_preheat(),
+                heat_running=running,
+            )
+            if reason is None:
+                return True
+            self._release_guard(reason)
+            return False
+        if not running or (now - self.flow.heat_changed_ms) / 60_000 < settings.min_run_min:
+            return False
+        if not guard_may_engage(
+            self.cycles,
+            self.room_states,
+            now_ms=now,
+            min_run_min=settings.min_run_min,
+            defrost=self.coordinator.get_value("defrost") is True,
+            boost_or_preheat=self._boost_or_preheat(),
+        ):
+            return False
+        await self._async_switch_heat("off", space, dhw, now, "cycle_guard")
+        if self.flow.heat_running or not self.flow.heat_off_by_hub:
+            return False  # switching failed
+        self.guard.engage(now, settings.cycle_guard_max_off_min)
+        _LOGGER.info(
+            "%s: heating hub cycle guard holds space heating off for at most %d min "
+            "(last runs shorter than %d min, every room within 0.3 °C of its target)",
+            self.entry.title,
+            settings.cycle_guard_max_off_min,
+            settings.min_run_min,
+        )
+        self._schedule_save()
+        return True
 
     async def _async_switch_heat(
         self, request: str, space: str | None, dhw: bool, now: float, reason: str
@@ -1243,7 +1679,11 @@ class HubManager:
     # ------------------------------------------------------------------ status
 
     def _trv_status(
-        self, trv: TrvInfo, valve: float | None, conflict: str | None
+        self,
+        trv: TrvInfo,
+        valve: float | None,
+        conflict: str | None,
+        external: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         state = self.hass.states.get(trv.entity_id)
         name = state.attributes.get(ATTR_FRIENDLY_NAME) if state is not None else None
@@ -1256,6 +1696,8 @@ class HubManager:
             "hvac_mode": trv.hvac_mode,
             "valve_pct": valve,
             "conflict": conflict,
+            "external_sensor": external
+            or {"supported": False, "active": False, "last_written": None},
         }
 
     def _room_status_dict(
@@ -1318,7 +1760,10 @@ class HubManager:
     def house_entities(self) -> dict[str, str | None]:
         """Entity ids the panel reads history / statistics of (None when missing)."""
         result: dict[str, str | None] = {}
-        for name, keys in HOUSE_ENTITY_KEYS.items():
+        for name, house_keys in HOUSE_ENTITY_KEYS.items():
+            keys = house_keys
+            if name == "energy_today" and self.smart is not None:
+                keys = self.smart.daily_energy_keys()  # the real source, not a 0 meter (0.10.0)
             result[name] = next(
                 (
                     entity_id
@@ -1429,6 +1874,7 @@ class HubManager:
             },
             "rooms": [*self._room_status],
             "warnings": [*self.warnings],
+            "cycling": self.cycling_status(),
             "presence": {
                 "configured": self.settings.presence_configured,
                 "home": self.house_home,
@@ -1444,6 +1890,21 @@ class HubManager:
                 self._water_heater_status(entry) for entry in self._water_heater_entries()
             ],
             "config_version": self.config_version,
+        }
+
+    def cycling_status(self) -> dict[str, Any]:
+        """``CyclingStatus``: compressor starts, median run / off and the cycle guard."""
+        cycles = self.cycles.to_status()
+        return {
+            "running": cycles["running"],
+            "starts_24h": cycles["starts_24h"],
+            "starts_2h": cycles["starts_2h"],
+            "median_run_min": cycles["median_run_min"],
+            "median_off_min": cycles["median_off_min"],
+            "guard_enabled": self.settings.cycle_guard,
+            "guard_active": self.guard.active,
+            "guard_since": iso_from_ms(self.guard.since_ms) if self.guard.active else None,
+            "guard_until": iso_from_ms(self.guard.until_ms) if self.guard.active else None,
         }
 
     def diagnostics(self) -> dict[str, Any]:
@@ -1732,7 +2193,8 @@ class HubManager:
         runtime = entry.runtime_data
         coordinator = runtime.coordinator
         profile = runtime.profile
-        values: Mapping[str, Any] = runtime.smart.values if runtime.smart is not None else {}
+        smart = runtime.smart
+        values: Mapping[str, Any] = smart.values if smart is not None else {}
         available = coordinator.connected
 
         def live(key: str) -> Any:
@@ -1770,15 +2232,30 @@ class HubManager:
             "fault_active": flag(live("fault_active")),
             "fault": fault.upper() if isinstance(fault, str) and fault != "err_none" else None,
             "power_w": num(power_w),
-            "energy_today_kwh": num(values.get("external_energy_daily")),
+            "energy_today_kwh": num(smart.energy_today_kwh()) if smart is not None else None,
             "cost_today": num(values.get("energy_cost_daily")),
             "cop_last_cycle": num(values.get("hot_water_cop_last_cycle")),
             "cop_7d": num(values.get("hot_water_cop_7d")),
             "entities": {
-                name: self._entity_id(platform, f"{coordinator.device_id}_{key}")
+                name: self._water_heater_entity(name, platform, key, coordinator.device_id, smart)
                 for name, (platform, key) in WATER_HEATER_ENTITY_KEYS.items()
             },
         }
+
+    def _water_heater_entity(
+        self, name: str, platform: str, key: str, device_id: str, smart: Any
+    ) -> str | None:
+        """Entity id of a water heater status entity (daily energy: the real source, 0.10.0)."""
+        if name == "energy_today" and smart is not None:
+            return next(
+                (
+                    entity_id
+                    for daily_key in smart.daily_energy_keys()
+                    if (entity_id := self._entity_id("sensor", f"{device_id}_{daily_key}"))
+                ),
+                None,
+            )
+        return self._entity_id(platform, f"{device_id}_{key}")
 
     # ------------------------------------------------------------------ areas
 

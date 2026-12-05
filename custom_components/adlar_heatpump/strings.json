@@ -245,6 +245,7 @@
               "adaptive_curve_fixed": "Copy once into the app curve",
               "adaptive_curve_at_minus15": "App curve: water at −15 °C outdoor",
               "adaptive_curve_at_plus15": "App curve: water at +15 °C outdoor",
+              "adaptive_curve_autotune": "Self-tuning heating curve",
               "adaptive_pos_kp": "Kp: degrees of water per degree indoors (K/K)",
               "adaptive_pos_ti": "Ti: integration time (hours)",
               "adaptive_pi_kp": "Kp: proportional gain",
@@ -267,6 +268,7 @@
               "adaptive_curve_fixed": "Copies a fixed heating curve of the heat pump (H1–H8, L1–L8) once into the two app-curve values. Afterwards this returns to '—'; reopen the options to see the new values.",
               "adaptive_curve_at_minus15": "The app curve is a straight line through this value and the one at +15 °C. Filled in when you choose Radiators (50) or Floor heating (35), as long as you have not changed the value yourself. Too cold in frost: 1–2 °C higher. Range 20–65 °C. Default: 45 °C.",
               "adaptive_curve_at_plus15": "Filled in when you choose Radiators (35) or Floor heating (27), as long as you have not changed the value yourself. Too cold in mild weather: 1–2 °C higher. Range 15–50 °C. Default: 30 °C.",
+              "adaptive_curve_autotune": "Positional modes with the app curve only. Once a day (just after midnight) the app curve is adjusted from what adaptive control had to correct: at most 1 °C per point per day, never lowered after a day on which a room was too cold for more than an hour. Changes are logged in the adaptive status and fire the event heating_curve_tuned. Default: off.",
               "adaptive_pos_kp": "The recommendation rises by this many degrees per degree that it is too cold indoors. Higher reacts faster, but less calmly. Radiators and Floor heating use a fixed 3. Range 1–8. Default: 3.",
               "adaptive_pos_ti": "How fast a persistent indoor deviation is removed; shorter is faster. Radiators use 3 hours, Floor heating 6 hours. Range 1–12. Default: 3.",
               "adaptive_pi_kp": "How strongly the recommendation reacts to an indoor deviation. Higher reacts faster, with a risk of overshoot. Only change this if you know PI control. Range 0.5–10. Default: 5.0.",
@@ -1200,11 +1202,32 @@
               "valve_open": "A valve is fully open",
               "valves_throttled": "Valves throttling",
               "min_run": "Minimum run time",
-              "min_off": "Minimum off time"
+              "min_off": "Minimum off time",
+              "cycle_guard": "Cycle guard"
             }
           },
           "next_step_at": {
             "name": "Next step"
+          }
+        }
+      },
+      "hub_compressor_starts": {
+        "name": "Compressor starts (24 h)",
+        "state_attributes": {
+          "starts_2h": {
+            "name": "Starts (2 h)"
+          },
+          "median_run_min": {
+            "name": "Median run time"
+          },
+          "median_off_min": {
+            "name": "Median off time"
+          },
+          "guard_active": {
+            "name": "Cycle guard active"
+          },
+          "guard_until": {
+            "name": "Cycle guard until"
           }
         }
       },

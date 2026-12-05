@@ -17,6 +17,7 @@ import {
   type StatusMessage,
   type UnsubscribeFunc,
   type WeekSchedule,
+  type WeeklyReport,
   type WsError,
 } from "./types";
 
@@ -47,6 +48,9 @@ const SETTINGS_DEFAULTS: Pick<
   | "price_preheat_c"
   | "price_setback_c"
   | "auto_rooms"
+  | "report_notify"
+  | "report_day"
+  | "report_time"
 > = {
   away_temp: 16,
   away_delay_min: 15,
@@ -59,6 +63,9 @@ const SETTINGS_DEFAULTS: Pick<
   price_preheat_c: 0.5,
   price_setback_c: 1,
   auto_rooms: true,
+  report_notify: "",
+  report_day: "sun",
+  report_time: "18:00",
 };
 
 const normalizeConfig = (config: HubConfig): HubConfig => ({
@@ -233,6 +240,14 @@ export const setAreaExcluded = async (
       })
     ).config,
   );
+
+/** Weekly report: this week (weeksBack 0) or n weeks ago, compared with the week before. */
+export const fetchReport = async (
+  hass: HomeAssistant,
+  entryId: string,
+  weeksBack = 0,
+): Promise<WeeklyReport> =>
+  hass.callWS<WeeklyReport>({ type: `${P}/report`, entry_id: entryId, weeks_back: weeksBack });
 
 /** Learned heat-up rate and the full pre-heat accuracy log of one room. */
 export const fetchRoomInsights = async (

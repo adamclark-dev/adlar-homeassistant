@@ -368,6 +368,9 @@
       "hub_flow_adjustment": {
         "default": "mdi:thermometer-chevron-up"
       },
+      "hub_compressor_starts": {
+        "default": "mdi:counter"
+      },
       "hub_valve": {
         "default": "mdi:valve"
       },

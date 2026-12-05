@@ -245,6 +245,7 @@
               "adaptive_curve_fixed": "Eenmalig overnemen in de app-stooklijn",
               "adaptive_curve_at_minus15": "App-stooklijn: water bij −15 °C buiten",
               "adaptive_curve_at_plus15": "App-stooklijn: water bij +15 °C buiten",
+              "adaptive_curve_autotune": "Zelflerende stooklijn",
               "adaptive_pos_kp": "Kp: graden water per graad binnen (K/K)",
               "adaptive_pos_ti": "Ti: integratietijd (uren)",
               "adaptive_pi_kp": "Kp: proportionele versterking",
@@ -267,6 +268,7 @@
               "adaptive_curve_fixed": "Neemt één keer een vaste verwarmingscurve van de warmtepomp (H1–H8, L1–L8) over in de twee waarden van de app-stooklijn. Daarna springt dit terug naar '—'; open de opties opnieuw om de nieuwe waarden te zien.",
               "adaptive_curve_at_minus15": "De app-stooklijn is een rechte lijn door deze waarde en die bij +15 °C. Wordt ingevuld bij de keuze Radiatoren (50) of Vloerverwarming (35), zolang je de waarde niet zelf hebt aangepast. Te koud bij vorst: 1–2 °C hoger. Bereik 20–65 °C. Standaard: 45 °C.",
               "adaptive_curve_at_plus15": "Wordt ingevuld bij de keuze Radiatoren (35) of Vloerverwarming (27), zolang je de waarde niet zelf hebt aangepast. Te koud bij zacht weer: 1–2 °C hoger. Bereik 15–50 °C. Standaard: 30 °C.",
+              "adaptive_curve_autotune": "Alleen in de positionele standen met de app-stooklijn. Eén keer per dag (net na middernacht) wordt de app-stooklijn bijgesteld op basis van wat de adaptieve regeling moest corrigeren: hooguit 1 °C per punt per dag, en nooit omlaag na een dag waarop een ruimte meer dan een uur te koud was. Wijzigingen staan in de adaptieve status en geven het event heating_curve_tuned. Standaard: uit.",
               "adaptive_pos_kp": "Zoveel graden gaat het advies omhoog per graad dat het binnen te koud is. Hoger reageert sneller, maar onrustiger. Radiatoren en Vloerverwarming gebruiken vast 3. Bereik 1–8. Standaard: 3.",
               "adaptive_pos_ti": "Hoe snel een blijvende afwijking binnen wordt weggewerkt; korter is sneller. Radiatoren gebruiken 3 uur, Vloerverwarming 6 uur. Bereik 1–12. Standaard: 3.",
               "adaptive_pi_kp": "Hoe sterk het advies reageert op een afwijking binnen. Hoger reageert sneller, met kans op doorschieten. Pas dit alleen aan als je PI-regeling kent. Bereik 0,5–10. Standaard: 5,0.",
@@ -1200,11 +1202,32 @@
               "valve_open": "Een klep staat volledig open",
               "valves_throttled": "Kleppen knijpen",
               "min_run": "Minimale looptijd",
-              "min_off": "Minimale uittijd"
+              "min_off": "Minimale uittijd",
+              "cycle_guard": "Pendelbeveiliging"
             }
           },
           "next_step_at": {
             "name": "Volgende stap"
+          }
+        }
+      },
+      "hub_compressor_starts": {
+        "name": "Compressorstarts (24 u)",
+        "state_attributes": {
+          "starts_2h": {
+            "name": "Starts (2 u)"
+          },
+          "median_run_min": {
+            "name": "Mediane looptijd"
+          },
+          "median_off_min": {
+            "name": "Mediane uit-tijd"
+          },
+          "guard_active": {
+            "name": "Pendelbeveiliging actief"
+          },
+          "guard_until": {
+            "name": "Pendelbeveiliging tot"
           }
         }
       },
