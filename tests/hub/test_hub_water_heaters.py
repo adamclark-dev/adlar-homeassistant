@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import PropertyMock, patch
 
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 import pytest
@@ -19,6 +21,7 @@ from custom_components.adlar_heatpump.const import (
     DOMAIN,
 )
 from custom_components.adlar_heatpump.hub.manager import HubManager
+from custom_components.adlar_heatpump.smart.manager import SmartManager
 from custom_components.adlar_heatpump.tuya_client import TuyaLocalClient
 
 from ..conftest import (
@@ -148,3 +151,80 @@ async def test_status_lists_fjord_water_heaters(
     assert await hass.config_entries.async_unload(fjord.entry_id)
     await hass.async_block_till_done()
     assert hub.status()["water_heaters"] == []
+
+
+DAY = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)  # a Wednesday; Europe/London = UTC in December
+
+
+def _go_slots() -> list[tuple[datetime, datetime, float]]:
+    """Half-hour slots of two days: 6.6p 23:30-05:30, 36.4p otherwise."""
+    slots: list[tuple[datetime, datetime, float]] = []
+    for index in range(96):
+        start = DAY + timedelta(minutes=30 * index)
+        minute = (start.hour * 60 + start.minute) % 1440
+        cheap = minute >= 23 * 60 + 30 or minute < 5 * 60 + 30
+        slots.append((start, start + timedelta(minutes=30), 0.066 if cheap else 0.364))
+    return slots
+
+
+async def test_hot_water_schedule(
+    hass: HomeAssistant,
+    fakes: dict[str, FakeTuya],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """0.13.0: the Fjord heats in the cheap period, written through its coordinator."""
+    freezer.move_to(DAY.replace(hour=22))
+    await hass.config.async_set_time_zone("Europe/London")
+    aurora = make_entry("aurora")
+    await setup_entry(hass, aurora)
+    hub = _hub(aurora)
+    smart = aurora.runtime_data.smart
+    assert isinstance(smart, SmartManager)
+    slots = _go_slots()
+    monkeypatch.setattr(type(smart), "price_slots", property(lambda _self: slots), raising=False)
+    fjord = _fjord_entry()
+    await setup_entry(hass, fjord)
+    fake = fakes[FJORD_ID]
+
+    # off by default: the hub never writes to the Fjord
+    await hub.async_evaluate()
+    await hass.async_block_till_done()
+    assert fake.writes == []
+    assert hub.status()["water_heaters"][0]["schedule"]["state"] == "off"
+
+    # on outside the cheap period: heat pump off, waiting for 23:30
+    await hub.async_save_settings({"dhw_schedule": "cheap"})
+    await hass.async_block_till_done()
+    assert fake.writes == [("111", False)]
+    schedule = hub.status()["water_heaters"][0]["schedule"]
+    assert schedule == {
+        "mode": "cheap",
+        "state": "waiting",
+        "next_start": "2026-12-02T23:30:00+00:00",
+        "target": 50.0,
+        "user_override": False,
+    }
+    # idempotent: nothing written again
+    await hub.async_evaluate()
+    await hass.async_block_till_done()
+    assert fake.writes == [("111", False)]
+
+    # cheap period: heat pump on, target 50 (sent as int)
+    fake.writes.clear()
+    freezer.move_to(DAY.replace(hour=23, minute=30))
+    await hub.async_evaluate()
+    await hass.async_block_till_done()
+    assert sorted(fake.writes) == [("111", True), ("116", 50)]
+    schedule = hub.status()["water_heaters"][0]["schedule"]
+    assert schedule["state"] == "cheap_heating" and schedule["next_start"] is None
+
+    # schedule off: the Fjord is left as it is
+    fake.writes.clear()
+    await hub.async_save_settings({"dhw_schedule": "off"})
+    await hass.async_block_till_done()
+    freezer.move_to(DAY.replace(hour=23, minute=30) + timedelta(hours=7))
+    await hub.async_evaluate()
+    await hass.async_block_till_done()
+    assert fake.writes == []
+    assert hub.status()["water_heaters"][0]["schedule"]["state"] == "off"

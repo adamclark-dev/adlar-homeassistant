@@ -65,7 +65,7 @@ ROOM_ENTITY_KINDS: Final = (
 )
 
 # water heater (Fjord) status ``entities`` (0.9.0): name -> (platform, key), unique id =
-# <device id>_<key>; read only, the hub never controls a water heater
+# <device id>_<key> (the hub writes a water heater only through its hot water schedule, 0.13.0)
 WATER_HEATER_ENTITY_KEYS: Final[dict[str, tuple[str, str]]] = {
     "water_heater": ("water_heater", "water_heater"),  # water_heater.WATER_HEATER_KEY
     "water_temp": ("sensor", "water_temperature"),

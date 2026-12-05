@@ -4,6 +4,56 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.13.0] - 2026-12-05
+
+### Added
+
+- **TRV strategy *Limiter*** (heating hub setting *Radiator valves*, `trv_strategy`: `regulate`
+  (default, unchanged) or `limiter`; `trv_limiter_offset_c`, 0.5–4 °C, default 1.5). With the
+  limiter, every heating room (comfort, eco, pre-heat, boost or override) gets the setpoint the
+  hub would write anyway (including the TRV compensation) plus the offset, clamped to the TRV's
+  maximum: the radiator valves stay open and only close when a room is warmer than its target by
+  the offset, so the heat pump's water temperature keeps the house warm instead of closing
+  valves forcing hotter water. Off rooms, open windows, away and holiday are unchanged; room
+  demand still comes from the room temperature against its target. Room status `trv_strategy`.
+- **Hot water schedule for Fjord water heaters** (setting *Hot water*, shown when a Fjord is set
+  up; `dhw_schedule`: `off` (default) or `cheap`). In every cheap period of the hub's price
+  levels (including Octopus dispatches) the hub switches the Fjord's heat pump on with the target
+  *Hot water target* (`dhw_target_c`, 40–60 °C, default 50) and off again at the end; the
+  electric heater only with *Also use the electric heater* (`dhw_allow_heater`) or on the
+  legionella night. *Weekly legionella heat-up* (`dhw_legionella`, on; `dhw_legionella_day`,
+  Sunday; `dhw_legionella_c`, 55–65 °C, default 60): the first cheap period that starts on that
+  day heats to the legionella temperature with the heat pump (up to 63 °C) and the electric
+  heater, at most once in 6 days. *Top up below* (`dhw_topup_below_c`, 0 = off, else 25–45 °C):
+  outside cheap periods a colder tank is heated with the heat pump only, to 5 °C above it. Writes
+  go through the Fjord's own connection, only when a period starts and only for values that
+  differ; a change on the unit mid-period is respected until the next period. With the schedule
+  off, the hub disabled or unloaded the Fjord is left as it is. Hub status
+  `water_heaters[].schedule` (`state`: `cheap_heating`, `waiting`, `topup`, `legionella`, `off`;
+  `next_start`, `target`, `user_override`); the hot water card shows *Next heat: 23:30 to 50 °C*,
+  *Heating (cheap rate)* or *Top-up*.
+- Setting *Car charging* (`dispatch_charging_entity`: automatic, none or a `binary_sensor`).
+
+### Changed
+
+- **Octopus dispatch only counts when it really is cheap.** Octopus bills a dispatch at the
+  off-peak rate only while the car smart-charges; bump / boost charges are billed at peak. A
+  running dispatch whose planned item has a source containing `boost` or `bump` (e.g.
+  `bump-charge`) is ignored, and so is a dispatch while the car charging entity is not on
+  (automatic: the single `battery_charging` binary sensor, the Tesla Wall Connector first; phones
+  are never picked; none found = not required). Planned bump / boost windows no longer count for
+  pre-heat. Price status `dispatch_ignored_reason` (`boost` / `not_charging`) and
+  `charging_entity`.
+
+### Notes
+
+- The hub never starts or stops the Fjord's own disinfection program (its temperature and hold
+  time are set on the controller and are not readable locally, and switching it off would abort a
+  running cycle); while it runs, the end-of-period writes wait until it has finished.
+- Turn off automations that switch the Fjord heat pump when you use the hot water schedule.
+- No hub Store version change (the new settings take their defaults; the schedule state is an
+  optional `dhw` key).
+
 ## [0.12.1] - 2026-12-05
 
 ### Changed

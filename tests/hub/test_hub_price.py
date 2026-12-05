@@ -218,3 +218,100 @@ async def test_octopus_dispatch(
     # an explicit entity id works too
     await hub.async_save_settings({"dispatch_entity": DISPATCH})
     assert hub.status()["price"]["source"] == "dispatch"
+
+
+CHARGER = "binary_sensor.infrastructure_tesla_wall_connector_contactor_closed"
+
+
+async def test_dispatch_only_when_really_cheap(
+    hass: HomeAssistant,
+    aurora_fake: FakeTuya,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """0.13.0: a bump charge, or the car not charging, keeps the tariff level."""
+    now = DAY.replace(hour=10, minute=30)
+    freezer.move_to(now)
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "binary_sensor",
+        "octopus_energy",
+        "dispatching-1",
+        suggested_object_id=DISPATCH.split(".", 1)[1],
+    )
+    registry.async_get_or_create(
+        "binary_sensor",
+        "tesla_wall_connector",
+        "wall-1",
+        suggested_object_id=CHARGER.split(".", 1)[1],
+        original_device_class="battery_charging",
+    )
+
+    def dispatching(source: str) -> None:
+        hass.states.async_set(
+            DISPATCH,
+            "on",
+            {
+                "planned_dispatches": [
+                    {
+                        "start": now - timedelta(minutes=30),
+                        "end": now + timedelta(minutes=30),
+                        "source": source,
+                    }
+                ]
+            },
+        )
+
+    dispatching("bump-charge")
+    hass.states.async_set(CHARGER, "on", {"device_class": "battery_charging"})
+    _entry, hub, smart = await _setup(hass)
+    _use_slots(monkeypatch, smart, _intelligent_go_slots())
+    await hub.async_save_settings({"price_aware": True})
+    price = hub.status()["price"]
+    assert price["charging_entity"] == CHARGER
+    assert price["level"] == "expensive" and price["dispatch_ignored_reason"] == "boost"
+
+    # smart charge, but the car is not charging
+    dispatching("smart-charge")
+    hass.states.async_set(CHARGER, "off", {"device_class": "battery_charging"})
+    await hub.async_evaluate()
+    price = hub.status()["price"]
+    assert price["level"] == "expensive" and price["dispatch_ignored_reason"] == "not_charging"
+
+    # charging: cheap
+    hass.states.async_set(CHARGER, "on", {"device_class": "battery_charging"})
+    await hub.async_evaluate()
+    price = hub.status()["price"]
+    assert price["level"] == "cheap" and price["source"] == "dispatch"
+    assert price["dispatch_ignored_reason"] is None
+
+    # "none": charging is not required
+    hass.states.async_set(CHARGER, "off", {"device_class": "battery_charging"})
+    await hub.async_save_settings({"dispatch_charging_entity": "none"})
+    price = hub.status()["price"]
+    assert price["charging_entity"] is None and price["level"] == "cheap"
+
+
+async def test_trv_limiter_strategy(
+    hass: HomeAssistant,
+    aurora_fake: FakeTuya,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """0.13.0: limiter writes target + offset to heating rooms; regulate stays the default."""
+    freezer.move_to(DAY.replace(hour=10, minute=30))
+    _entry, hub, _smart = await _setup(hass)
+    calls = async_mock_service(hass, "climate", "set_temperature")
+    room = hub.status()["rooms"][0]
+    assert room["trv_strategy"] == "regulate"
+    hub._trv_writes.clear()  # skip the 60 s rate limit after the room was saved
+    await hub.async_save_settings({"trv_strategy": "limiter"})
+    await hass.async_block_till_done()
+    room = hub.status()["rooms"][0]
+    assert room["trv_strategy"] == "limiter"
+    assert calls[-1].data["entity_id"] == TRV and calls[-1].data["temperature"] == 22.5
+
+    # a room that is off is not limited
+    hub._trv_writes.clear()  # skip the 60 s rate limit
+    await hub.async_set_mode(room["id"], "off")
+    await hass.async_block_till_done()
+    assert hub.status()["rooms"][0]["trv_strategy"] == "regulate"

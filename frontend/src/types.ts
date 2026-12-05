@@ -18,6 +18,10 @@ export type EffectiveMode =
   /** Optimum start: heating early so the room reaches comfort at the next comfort period. */
   | "preheat";
 export type OverrideDuration = "next_change" | "2h" | "4h" | "permanent";
+/** 0.13.0: "limiter" keeps the valves open (they only close above target + offset). */
+export type TrvStrategy = "regulate" | "limiter";
+/** 0.13.0: hub hot water schedule of Fjord water heaters. */
+export type DhwScheduleMode = "off" | "cheap";
 
 export const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 export type Day = (typeof DAYS)[number];
@@ -80,6 +84,25 @@ export interface HubSettings {
   heat_off_delay_min: number;
   /** 0.12.1: no heating at or above this outdoor temperature when no room calls (°C). */
   heat_off_outdoor_c: number;
+  /** 0.13.0: how the TRVs are driven (default "regulate"). */
+  trv_strategy: TrvStrategy;
+  /** 0.13.0: limiter: TRV setpoint = room target + this (0.5-4 °C). */
+  trv_limiter_offset_c: number;
+  /** 0.13.0: a dispatch counts only while this entity is on: "" = find it, "none" = not required, or an entity id. */
+  dispatch_charging_entity: string;
+  /** 0.13.0: Fjord hot water schedule ("off" = the hub leaves the Fjord alone). */
+  dhw_schedule: DhwScheduleMode;
+  /** 0.13.0: tank target in cheap periods (40-60 °C). */
+  dhw_target_c: number;
+  /** 0.13.0: also use the electric heater in cheap periods. */
+  dhw_allow_heater: boolean;
+  /** 0.13.0: outside cheap periods, top up with the heat pump below this (0 = off, else 25-45 °C). */
+  dhw_topup_below_c: number;
+  /** 0.13.0: weekly legionella heat-up in a cheap period. */
+  dhw_legionella: boolean;
+  dhw_legionella_day: Day;
+  /** 0.13.0: legionella temperature (55-65 °C, heat pump + electric heater). */
+  dhw_legionella_c: number;
   /** Weekly report delivery: "" (off), "persistent" or a notify.<name> action. */
   report_notify: string;
   report_day: ReportDay;
@@ -362,6 +385,8 @@ export interface RoomStatus {
   preheat?: PreheatStatus | null;
   /** Price-aware adjustment applied to the target right now (°C; 0 when none). */
   price_adjust_c?: number | null;
+  /** 0.13.0: the TRV strategy applied to this room right now. */
+  trv_strategy?: TrvStrategy;
   /** Last 5 pre-heat accuracy entries (full list via room/insights). */
   accuracy?: AccuracyEntry[];
   /** Entity ids the panel queries from the recorder (null when the entity does not exist). */
@@ -430,6 +455,10 @@ export interface PriceStatus {
   until?: Timestamp;
   /** 0.12.0: the dispatching entity in use (null = none found / off). */
   dispatch_entity?: string | null;
+  /** 0.13.0: why the running dispatch is not counted as cheap (null = not ignored). */
+  dispatch_ignored_reason?: "boost" | "not_charging" | null;
+  /** 0.13.0: the charging entity a dispatch needs (null = not required). */
+  charging_entity?: string | null;
 }
 
 export interface HouseEntities {
@@ -507,7 +536,21 @@ export interface WaterHeaterEntities {
   cop_7d: string | null;
 }
 
-/** A Fjord hot water heat pump; the hub only shows it, it never controls it. */
+export type WaterHeaterScheduleState = "cheap_heating" | "waiting" | "topup" | "legionella" | "off";
+
+/** 0.13.0: the hub's hot water schedule of one Fjord. */
+export interface WaterHeaterSchedule {
+  mode: DhwScheduleMode;
+  state: WaterHeaterScheduleState;
+  /** Start of the next cheap period (ISO), null while heating or unknown. */
+  next_start: Timestamp;
+  /** Tank temperature the current / next period heats to. */
+  target: number | null;
+  /** Changed on the unit mid-period: respected until the next period. */
+  user_override: boolean;
+}
+
+/** A Fjord hot water heat pump; shown by the hub, heated on its schedule when that is on (0.13.0). */
 export interface WaterHeaterStatus {
   entry_id: string;
   title: string;
@@ -531,6 +574,7 @@ export interface WaterHeaterStatus {
   cost_today: number | null;
   cop_last_cycle: number | null;
   cop_7d: number | null;
+  schedule?: WaterHeaterSchedule | null;
   entities: WaterHeaterEntities;
 }
 

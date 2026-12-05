@@ -4,6 +4,8 @@ import { renderSwitch, watchHaElements, type EntityFilter } from "./controls";
 import { sharedStyles } from "./styles";
 import type {
   AreaStatus,
+  Day,
+  DhwScheduleMode,
   FlowControl,
   HomeAssistant,
   HubConfig,
@@ -11,6 +13,7 @@ import type {
   HubStatus,
   OverrideDuration,
   ReportDay,
+  TrvStrategy,
 } from "./types";
 import { fireEvent } from "./util";
 
@@ -54,6 +57,42 @@ const FLOW_MODES: { value: FlowControl; label: string; help: string }[] = [
     label: "Off",
     help: "The hub only drives the radiator valves; the heat pump setpoint is left alone.",
   },
+];
+
+const TRV_STRATEGIES: { value: TrvStrategy; label: string; help: string }[] = [
+  {
+    value: "regulate",
+    label: "Regulate",
+    help: "The radiator valves regulate each room on its target (they close as the room reaches it).",
+  },
+  {
+    value: "limiter",
+    label: "Limiter (recommended for heat pumps)",
+    help: "Radiator valves stay open and only close when a room is warmer than its target by the offset; the heat pump's water temperature keeps the house warm.",
+  },
+];
+
+const TRV_FIELDS: NumberField[] = [
+  { key: "trv_limiter_offset_c", label: "Limiter offset", unit: "°C", min: 0.5, max: 4, step: 0.5, help: "Limiter: the valves close only this far above the room's target." },
+];
+
+const DHW_SCHEDULES: { value: DhwScheduleMode; label: string; help: string }[] = [
+  {
+    value: "off",
+    label: "Off",
+    help: "The hub leaves the hot water heat pump alone.",
+  },
+  {
+    value: "cheap",
+    label: "Heat in cheap periods",
+    help: "The hub switches the Fjord's heat pump on at the start of every cheap period (including Octopus dispatches) and off at its end. A change you make on the unit is respected until the next period.",
+  },
+];
+
+const DHW_FIELDS: NumberField[] = [
+  { key: "dhw_target_c", label: "Hot water target", unit: "°C", min: 40, max: 60, step: 1, help: "Tank temperature in cheap periods." },
+  { key: "dhw_topup_below_c", label: "Top up below", unit: "°C", min: 0, max: 45, step: 1, help: "0 = off. Otherwise 25–45: outside cheap periods, a tank below this is heated with the heat pump only, to 5 °C above it." },
+  { key: "dhw_legionella_c", label: "Legionella temperature", unit: "°C", min: 55, max: 65, step: 1, help: "Reached with the heat pump and the electric heater (the heat pump goes up to 63 °C)." },
 ];
 
 const PRESENCE_FILTER: EntityFilter[] = [
@@ -358,6 +397,126 @@ export class AdlarHubSettings extends LitElement {
     </div>`;
   }
 
+  /** Charging entity a dispatch needs: auto / none / a binary_sensor (0.13.0). */
+  private _renderCharging(): TemplateResult {
+    const s = this._settings;
+    const states = this.hass.states;
+    const candidates = Object.keys(states)
+      .filter(
+        (id) =>
+          id.startsWith("binary_sensor.") &&
+          states[id]?.attributes?.["device_class"] === "battery_charging",
+      )
+      .sort();
+    const value = s.dispatch_charging_entity;
+    const custom = value !== "" && value !== "none";
+    if (custom && !candidates.includes(value)) {
+      candidates.unshift(value); // keep a configured entity that is missing right now
+    }
+    const found = this.status?.price?.charging_entity ?? null;
+    const help =
+      value === ""
+        ? found
+          ? `Found ${found}.`
+          : "No car charger found: dispatches count without it."
+        : value === "none"
+          ? "Dispatches count without a charger check."
+          : "";
+    return html`<div class="field dispatch">
+      <label for="s-charging-entity">Car charging</label>
+      <select
+        id="s-charging-entity"
+        name="dispatch_charging_entity"
+        aria-describedby="s-charging-entity-help"
+        @change=${(e: Event) =>
+          this._set("dispatch_charging_entity", (e.target as HTMLSelectElement).value)}
+      >
+        <option value="" ?selected=${value === ""}>Automatic</option>
+        <option value="none" ?selected=${value === "none"}>None (don't check)</option>
+        ${candidates.map(
+          (id) => html`<option value=${id} ?selected=${value === id}>${id}</option>`,
+        )}
+      </select>
+      <span id="s-charging-entity-help" class="hint">
+        Octopus bills a dispatch at the cheap rate only while the car really charges, and never a
+        bump or boost charge: the hub counts a dispatch only while this entity is on (automatic:
+        your Tesla Wall Connector or the single charging sensor). ${help}
+      </span>
+    </div>`;
+  }
+
+  /** Fjord hot water schedule (0.13.0); only shown when a Fjord is set up. */
+  private _renderHotWater(): TemplateResult | typeof nothing {
+    if (!(this.status?.water_heaters ?? []).length) return nothing;
+    const s = this._settings;
+    const disabled = !this.isAdmin || this._saving;
+    return html`<fieldset>
+      <legend>Hot water</legend>
+      ${DHW_SCHEDULES.map(
+        (m) => html`<div class="radio">
+          <input
+            id=${`dhw-${m.value}`}
+            type="radio"
+            name="dhw_schedule"
+            value=${m.value}
+            .checked=${s.dhw_schedule === m.value}
+            aria-describedby=${`dhw-${m.value}-help`}
+            @change=${() => this._set("dhw_schedule", m.value)}
+          />
+          <div>
+            <label for=${`dhw-${m.value}`}>${m.label}</label>
+            <p id=${`dhw-${m.value}-help`} class="hint">${m.help}</p>
+          </div>
+        </div>`,
+      )}
+      <p class="banner" role="note">
+        Turn off any automations that switch the Fjord heat pump, or they will fight this schedule.
+      </p>
+      <div class="grid">${DHW_FIELDS.map((f) => this._renderNumber(f))}</div>
+      <div class="toggle">
+        <span id="dhw-heater-label">Also use the electric heater in cheap periods</span>
+        ${renderSwitch({
+          id: "dhw-heater",
+          checked: s.dhw_allow_heater,
+          disabled,
+          labelledby: "dhw-heater-label",
+          onChange: (checked) => this._set("dhw_allow_heater", checked),
+        })}
+      </div>
+      <div class="toggle">
+        <span id="dhw-legionella-label">Weekly legionella heat-up</span>
+        ${renderSwitch({
+          id: "dhw-legionella",
+          checked: s.dhw_legionella,
+          disabled,
+          labelledby: "dhw-legionella-label",
+          onChange: (checked) => this._set("dhw_legionella", checked),
+        })}
+      </div>
+      <p class="hint">
+        In the first cheap period that starts on this day the tank is heated to the legionella
+        temperature with the heat pump and the electric heater. The Fjord's own disinfection
+        program is never started or stopped by the hub.
+      </p>
+      <div class="field">
+        <label for="s-dhw-legionella-day">Legionella day</label>
+        <select
+          id="s-dhw-legionella-day"
+          name="dhw_legionella_day"
+          @change=${(e: Event) =>
+            this._set("dhw_legionella_day", (e.target as HTMLSelectElement).value as Day)}
+        >
+          ${REPORT_DAYS.map(
+            (d) =>
+              html`<option value=${d.value} ?selected=${s.dhw_legionella_day === d.value}>
+                ${d.label}
+              </option>`,
+          )}
+        </select>
+      </div>
+    </fieldset>`;
+  }
+
   /** Weekly report delivery: target, day and local time (0.10.0). */
   private _renderReportDelivery(): TemplateResult {
     const s = this._settings;
@@ -492,6 +651,28 @@ export class AdlarHubSettings extends LitElement {
           )}
         </fieldset>
 
+        <fieldset>
+          <legend>Radiator valves</legend>
+          ${TRV_STRATEGIES.map(
+            (m) => html`<div class="radio">
+              <input
+                id=${`trv-${m.value}`}
+                type="radio"
+                name="trv_strategy"
+                value=${m.value}
+                .checked=${s.trv_strategy === m.value}
+                aria-describedby=${`trv-${m.value}-help`}
+                @change=${() => this._set("trv_strategy", m.value)}
+              />
+              <div>
+                <label for=${`trv-${m.value}`}>${m.label}</label>
+                <p id=${`trv-${m.value}-help`} class="hint">${m.help}</p>
+              </div>
+            </div>`,
+          )}
+          <div class="grid">${TRV_FIELDS.map((f) => this._renderNumber(f))}</div>
+        </fieldset>
+
         ${GROUPS.map(
           (g) => html`<fieldset>
             <legend>${g.title}</legend>
@@ -594,8 +775,10 @@ export class AdlarHubSettings extends LitElement {
             Inactive while no price data is available.
           </p>
           <div class="grid">${PRICE_FIELDS.map((f) => this._renderNumber(f))}</div>
-          ${this._renderDispatch()}
+          ${this._renderDispatch()} ${this._renderCharging()}
         </fieldset>
+
+        ${this._renderHotWater()}
 
         <fieldset>
           <legend>Holiday</legend>

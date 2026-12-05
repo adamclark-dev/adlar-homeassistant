@@ -17,6 +17,13 @@
   when the TRV reports a change (see :func:`trv_reported_change`). Since 0.11.0 the failures,
   the back-off end and the start of the outage (``since_ms``) are persisted (``to_dict`` /
   ``from_dict``), so a restart during an outage continues it instead of starting a new one.
+* Strategy (0.13.0, :func:`trv_limiter_offset`): ``regulate`` (default, the TRV regulates the
+  room on its setpoint as above) or ``limiter``: in a room that is heating (effective mode
+  comfort / eco / pre-heat / boost / override with a target) the setpoint is the regulate
+  setpoint + ``trv_limiter_offset_c``, rounded to the step and clamped to the TRV's maximum, so
+  the valve stays open and only closes when the room is warmer than its target by the offset;
+  the heat pump's water temperature keeps the house warm. Off, window open, away and holiday
+  rooms are written as in regulate mode.
 """
 
 from __future__ import annotations
@@ -36,6 +43,9 @@ MAX_COMPENSATION: Final = 5.0
 DEFAULT_STEP: Final = 0.5
 DEFAULT_MIN_TEMP: Final = 5.0
 DEFAULT_MAX_TEMP: Final = 30.0
+TRV_STRATEGIES: Final = ("regulate", "limiter")
+# effective room modes in which the limiter strategy opens the valves (a heating room)
+LIMITER_MODES: Final = frozenset({"comfort", "eco", "preheat", "boost", "override"})
 
 VALVE_ATTRIBUTES: Final = ("pi_heating_demand", "valve_position", "position")
 # name fragments of same-device valve entities, best first
@@ -141,11 +151,28 @@ def compensation_offset(trv_temperature: float | None, room_temperature: float |
     return max(0.0, min(MAX_COMPENSATION, trv_temperature - room_temperature))
 
 
-def trv_setpoint(trv: TrvInfo, target: float, room_temperature: float | None) -> float:
-    """Setpoint for a TRV; pass ``room_temperature`` only when compensation applies."""
+def trv_setpoint(
+    trv: TrvInfo, target: float, room_temperature: float | None, offset: float = 0.0
+) -> float:
+    """Setpoint for a TRV; pass ``room_temperature`` only when compensation applies.
+
+    ``offset`` (limiter strategy) is added to the regulate setpoint (rounded to the step) and the
+    result rounded and clamped again.
+    """
     value = target + compensation_offset(trv.current_temperature, room_temperature)
     value = round_to_step(value, trv.step)
+    if offset > 0:
+        value = round_to_step(value + offset, trv.step)
     return max(trv.min_temp, min(trv.max_temp, value))
+
+
+def trv_limiter_offset(
+    strategy: str, effective_mode: str, target: float | None, offset_c: float
+) -> float:
+    """Setpoint offset of the TRV strategy for a room (0 = regulate as before)."""
+    if strategy != "limiter" or target is None or effective_mode not in LIMITER_MODES:
+        return 0.0
+    return max(0.0, offset_c)
 
 
 def plan_trv(
@@ -157,11 +184,13 @@ def plan_trv(
     last_write_ms: float | None,
     now_ms: float,
     last_command: TrvCommand | None = None,
+    offset: float = 0.0,
 ) -> TrvPlan:
     """Plan the write that brings a TRV to the room's target (None target = off).
 
     ``last_command`` is the command written at ``last_write_ms``: repeating it is rate
-    limited like a setpoint change, even for a mode transition.
+    limited like a setpoint change, even for a mode transition. ``offset`` is the limiter
+    strategy's offset (:func:`trv_limiter_offset`; ignored without a target).
     """
     plan = _plan_trv(
         trv,
@@ -170,6 +199,7 @@ def plan_trv(
         compensate=compensate,
         last_write_ms=last_write_ms,
         now_ms=now_ms,
+        offset=offset,
     )
     if (
         plan.command is not None
@@ -191,6 +221,7 @@ def _plan_trv(
     compensate: bool,
     last_write_ms: float | None,
     now_ms: float,
+    offset: float = 0.0,
 ) -> TrvPlan:
     if not trv.available:
         return TrvPlan()
@@ -203,7 +234,7 @@ def _plan_trv(
             return TrvPlan(TrvCommand(temperature=trv.min_temp), setpoint=trv.min_temp)
         return TrvPlan(setpoint=trv.min_temp)
 
-    setpoint = trv_setpoint(trv, target, room_temperature if compensate else None)
+    setpoint = trv_setpoint(trv, target, room_temperature if compensate else None, offset)
     heat_mode = trv.heat_mode
     mode_change = heat_mode is not None and trv.hvac_mode != heat_mode
     temp_change = trv.setpoint is None or abs(trv.setpoint - setpoint) >= TRV_WRITE_THRESHOLD

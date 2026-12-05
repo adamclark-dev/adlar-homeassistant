@@ -30,6 +30,13 @@ Store v7 (no data change: the new settings take their defaults when the configur
 0.12.1: heat-off rule settings (:func:`~.flow.heat_request`): ``heat_off_when_satisfied`` (false =
 keep heating on at low power; true = the rule before 0.12.1), ``heat_off_margin_c``,
 ``heat_off_delay_min`` and ``heat_off_outdoor_c``. No Store change (defaults fill in on load).
+
+0.13.0: TRV strategy (``trv_strategy``: ``regulate`` / ``limiter``, ``trv_limiter_offset_c``),
+the charging entity a dispatch needs (``dispatch_charging_entity``: ``""`` = automatic,
+``"none"`` or a ``binary_sensor`` entity id) and the hot water schedule of Fjord water heaters
+(``dhw_schedule``: ``off`` / ``cheap``, ``dhw_target_c``, ``dhw_allow_heater``,
+``dhw_topup_below_c`` (0 = off, else 25-45), ``dhw_legionella``, ``dhw_legionella_day``,
+``dhw_legionella_c``). No Store change for the configuration (defaults fill in on load).
 """
 
 from __future__ import annotations
@@ -42,15 +49,19 @@ import re
 from typing import Any, Final
 
 from ..report.weekly import REPORT_SETTINGS, parse_report_setting
-from .dispatch import DISPATCH_AUTO, DISPATCH_NONE
+from .dispatch import CHARGING_AUTO, CHARGING_NONE, DISPATCH_AUTO, DISPATCH_NONE
 from .errors import HubValidationError
-from .schedule import Schedule
+from .schedule import DAYS, Schedule
+from .trv import TRV_STRATEGIES
 
 FLOW_CONTROL_MODES: Final = ("valve_led", "deficit", "off")
 ROOM_MODES: Final = ("auto", "comfort", "eco", "off")
 OVERRIDE_MODES: Final = ("comfort", "eco", "off")
 OVERRIDE_DURATIONS: Final = ("next_change", "2h", "4h", "permanent")
 EXTERNAL_SENSOR_MODES: Final = ("auto", "off")
+DHW_SCHEDULES: Final = ("off", "cheap")
+DHW_TOPUP_MIN_C: Final = 25.0
+DHW_TOPUP_MAX_C: Final = 45.0
 PRESENCE_DOMAINS: Final = ("person", "device_tracker", "binary_sensor")
 MAX_ROOMS: Final = 50
 MAX_NAME_LENGTH: Final = 64
@@ -87,6 +98,9 @@ SETTING_RANGES: Final[dict[str, tuple[type, float, float]]] = {
     "heat_off_margin_c": (float, 0.2, 2.0),
     "heat_off_delay_min": (int, 5, 240),
     "heat_off_outdoor_c": (float, 10.0, 25.0),
+    "trv_limiter_offset_c": (float, 0.5, 4.0),
+    "dhw_target_c": (float, 40.0, 60.0),
+    "dhw_legionella_c": (float, 55.0, 65.0),
 }
 BOOL_SETTINGS: Final = (
     "preheat_enabled",
@@ -94,7 +108,15 @@ BOOL_SETTINGS: Final = (
     "auto_rooms",
     "cycle_guard",
     "heat_off_when_satisfied",
+    "dhw_allow_heater",
+    "dhw_legionella",
 )
+# string settings with a fixed choice (0.13.0)
+CHOICE_SETTINGS: Final[dict[str, tuple[str, ...]]] = {
+    "trv_strategy": TRV_STRATEGIES,
+    "dhw_schedule": DHW_SCHEDULES,
+    "dhw_legionella_day": DAYS,
+}
 
 
 def _number(name: str, value: Any, kind: type, lo: float, hi: float) -> float | int:
@@ -121,6 +143,21 @@ def _dispatch_entity(name: str, value: Any) -> str:
     if value in (DISPATCH_AUTO, DISPATCH_NONE):
         return str(value)
     return _entity_id(name, value, ("binary_sensor",))
+
+
+def _charging_entity(name: str, value: Any) -> str:
+    if value in (CHARGING_AUTO, CHARGING_NONE):
+        return str(value)
+    return _entity_id(name, value, ("binary_sensor",))
+
+
+def _topup(name: str, value: Any) -> float:
+    """0 (off) or 25-45 °C."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise HubValidationError(name, "must be a number")
+    if value == 0:
+        return 0.0
+    return float(_number(name, value, float, DHW_TOPUP_MIN_C, DHW_TOPUP_MAX_C))
 
 
 def _entity_list(name: str, value: Any, domains: tuple[str, ...]) -> list[str]:
@@ -171,6 +208,20 @@ class HubSettings:
     heat_off_margin_c: float = 0.5
     heat_off_delay_min: int = 30
     heat_off_outdoor_c: float = 16.0
+    # TRV strategy (0.13.0): "regulate" (TRVs regulate the room) or "limiter" (valves stay open
+    # and only close when a room is warmer than its target by the offset)
+    trv_strategy: str = "regulate"
+    trv_limiter_offset_c: float = 1.5
+    # a dispatch needs this entity charging (0.13.0): "" = automatic, "none", or an entity id
+    dispatch_charging_entity: str = CHARGING_AUTO
+    # hot water schedule of Fjord water heaters (0.13.0, :mod:`.dhw`)
+    dhw_schedule: str = "off"
+    dhw_target_c: float = 50.0
+    dhw_allow_heater: bool = False
+    dhw_topup_below_c: float = 0.0
+    dhw_legionella: bool = True
+    dhw_legionella_day: str = "sun"
+    dhw_legionella_c: float = 60.0
     # weekly report delivery (0.10.0, worker B; validated by core/report/weekly.py)
     report_notify: str = ""
     report_day: str = "sun"
@@ -203,6 +254,16 @@ class HubSettings:
                 values[key] = _entity_list(key, value, PRESENCE_DOMAINS)
             elif key == "dispatch_entity":
                 values[key] = _dispatch_entity(key, value)
+            elif key == "dispatch_charging_entity":
+                values[key] = _charging_entity(key, value)
+            elif key in CHOICE_SETTINGS:
+                if value not in CHOICE_SETTINGS[key]:
+                    raise HubValidationError(
+                        key, f"must be one of {', '.join(CHOICE_SETTINGS[key])}"
+                    )
+                values[key] = value
+            elif key == "dhw_topup_below_c":
+                values[key] = _topup(key, value)
             elif key in BOOL_SETTINGS:
                 if not isinstance(value, bool):
                     raise HubValidationError(key, "must be true or false")

@@ -412,8 +412,26 @@ never touched by the sync.
 the compressor, electric heater or defrost runs, a *Compressor protection* chip (with the last
 fault code) when the compressor stopped to protect itself, power, energy and cost today and the
 hot water COP (last cycle, 7 days), with a link to its device page. The Insights screen adds its
-tank temperature against the setpoint and its daily energy and cost. The hub only shows the
-Fjord; it never controls it (use its own water heater entity for that).
+tank temperature against the setpoint and its daily energy and cost. By default the hub only
+shows the Fjord.
+
+**Hot water schedule (Fjord).** With *Hot water* set to *Heat in cheap periods* (settings, shown
+when a Fjord is set up) the hub heats every Fjord in the cheap periods of its price levels
+(Octopus dispatches included): at the start of a cheap period it switches the Fjord's heat pump
+on with *Hot water target* (40–60 °C, default 50) and, at the end, the heat pump and the electric
+heater off. The electric heater only runs with *Also use the electric heater* on, or on the
+legionella night: with *Weekly legionella heat-up* (on by default) the first cheap period that
+starts on *Legionella day* (Sunday) heats the tank to *Legionella temperature* (55–65 °C, default
+60) with the heat pump (up to 63 °C) and the electric heater, at most once in 6 days. *Top up
+below* (0 = off, else 25–45 °C) heats a tank that drops below it outside cheap periods with the
+heat pump only, to 5 °C above it. The hub writes through the Fjord's own connection, only when a
+period starts and only what differs; if you change the Fjord during a period, that is respected
+until the next one. It never starts or stops the Fjord's own disinfection program, and waits for
+a running one before switching off. Switching the schedule off, or the hub off, leaves the Fjord
+as it is. The Fjord's own *Compressor differential* still applies: a tank within that
+differential of the target when a cheap period starts is not heated in that period. **Turn off any
+automations that switch the Fjord heat pump, or they will fight this schedule.** The hot water card shows *Next heat: 23:30 to 50 °C*, *Heating (cheap rate)* or
+*Top-up*.
 
 **Schedules.** A room in *auto* mode follows its week schedule: up to six comfort periods per
 day (`HH:MM`–`HH:MM`, `24:00` allowed as end); outside them the room uses its eco temperature.
@@ -492,6 +510,13 @@ house), the price level is *cheap* whatever the tariff says, and the planned dis
 cheap periods for pre-heat. The house card shows *Storing heat (cheap rate) until 05:30* or
 *Octopus dispatch: cheap until 14:00*.
 
+Octopus bills a dispatch at the cheap rate only while the car really smart-charges, and bump /
+boost charges at the peak rate. So a dispatch only counts when its planned slot is not a bump or
+boost charge (source containing `bump` or `boost`) and, with *Car charging* (automatic: your Tesla
+Wall Connector, else the single `battery_charging` binary sensor; phones are never picked; none
+found = no check), while that entity is on. Planned bump / boost slots are not used for pre-heat.
+The house card says when a dispatch is ignored.
+
 Without price data the feature does nothing and the panel warns. The room's status shows the
 adjustment.
 
@@ -529,6 +554,15 @@ Zigbee TRVs in Zigbee2MQTT or ZHA usually report it: the hub reads a `pi_heating
 *valve opening degree* are ignored). If it picks the wrong entity, or none, set the valve entity
 per TRV in the room editor. Without valve data (e.g. many Wi-Fi TRVs) the room's temperature
 deficit is used instead.
+
+**Radiator valves: regulate or limiter.** With *Regulate* (the default) each TRV regulates its
+room on the room's target. *Limiter (recommended for heat pumps)*: in a room that is heating
+(comfort, eco, pre-heat, boost or override) the TRV gets the setpoint it would get anyway plus
+*Limiter offset* (0.5–4 °C, default 1.5), up to the TRV's maximum, so the valves stay open and
+only close when a room is warmer than its target by the offset; the heat pump's water
+temperature (adaptive control) keeps the house warm, and closing valves no longer forces hotter
+water. Off rooms, open windows, away and holiday are unchanged, and whether a room calls for heat
+still comes from its temperature against its target.
 
 **Room sensor in the TRVs (external sensor).** With *Use room sensor in the TRVs* on (the
 default, room editor) and a room temperature sensor of its own, the hub writes the room

@@ -57,9 +57,10 @@ area / device / entity registry changes. Deleting a room linked to an area marks
 the last sync is cached for the status ``areas`` list. Store v4.
 
 Water heaters (0.9.0): the status lists every other loaded entry of this integration whose
-profile is a water heater without space heating (Fjord) as ``water_heaters``, read only (the
-hub never writes to them). Their coordinators and smart managers push status updates; the
-subscriptions follow those entries being loaded and unloaded (``SIGNAL_CONFIG_ENTRY_CHANGED``).
+profile is a water heater without space heating (Fjord) as ``water_heaters``, read only (until
+0.13.0 the hub never wrote to them; see the hot water schedule below). Their coordinators and
+smart managers push status updates; the subscriptions follow those entries being loaded and
+unloaded (``SIGNAL_CONFIG_ENTRY_CHANGED``).
 
 0.9.1: area rooms only take climate entities that look like radiator valves
 (:func:`..core.hub.areas.looks_like_trv`). A TRV whose writes fail backs off (1, 2, 4, ...
@@ -109,6 +110,18 @@ outdoor temperature of the heat-off rule is the one the learning uses (smart man
 else the heat pump's ambient sensor). Events ``hub_heat_off`` carry the reason (``rooms_warm``,
 ``rooms_off``, ``outdoor_warm``, ``satisfied``, ``cycle_guard``); the flow status adds
 ``heat_off_rule``, ``warm_since``, ``heat_off_by_hub`` and ``heat_off_reason``.
+
+0.13.0: TRV strategy ``limiter`` (:func:`..core.hub.trv.trv_limiter_offset`): heating rooms get
+the regulate setpoint + ``trv_limiter_offset_c`` so the valves stay open (room status
+``trv_strategy``). A dispatch counts as cheap only when it is not a bump / boost charge and the
+charging entity (``dispatch_charging_entity``; auto = the single ``battery_charging`` binary
+sensor, Tesla Wall Connector first) is on (price status ``dispatch_ignored_reason``,
+``charging_entity``). Hot water schedule (``dhw_schedule = cheap``, :mod:`..core.hub.dhw`): the
+hub heats every Fjord in ``water_heaters`` in cheap periods (written through the Fjord's
+coordinator, like its own entities, only at transitions; a user change is respected until the
+next one) and reports it as ``water_heaters[].schedule``; with the schedule off, the hub
+disabled or unloaded the Fjord is left as it is. The runtime is persisted (``dhw``; no Store
+version change).
 """
 
 from __future__ import annotations
@@ -189,11 +202,24 @@ from ..core.hub.demand import (
     weighted_indoor,
     weighted_price_shift,
 )
+from ..core.hub.dhw import (
+    KEY_HEAT_PUMP,
+    KEY_HEATER,
+    KEY_HEATER_SETPOINT,
+    KEY_SETPOINT,
+    DhwDevice,
+    DhwPlan,
+    DhwRuntime,
+    DhwSettings,
+    plan_dhw,
+)
 from ..core.hub.dispatch import (
+    CHARGING_DEVICE_CLASS,
     DISPATCH_AUTO,
     DISPATCH_SUFFIX,
-    dispatch_windows,
+    evaluate_dispatch,
     is_dispatch_entity,
+    pick_charging_entity,
     pick_dispatch_entity,
 )
 from ..core.hub.errors import HubValidationError
@@ -244,6 +270,7 @@ from ..core.hub.trv import (
     backoff_delay_ms,
     parse_pct,
     plan_trv,
+    trv_limiter_offset,
     trv_reported_change,
     valve_entity_rank,
     valve_from_attributes,
@@ -514,6 +541,11 @@ class HubManager:
         self.price_source: str | None = None  # "tariff" / "dispatch" (None without a level)
         self.price_until_ms: float | None = None  # end of the current level's run, if known
         self._dispatch_entity_id: str | None = None
+        self._charging_entity_id: str | None = None  # 0.13.0: a dispatch needs it charging
+        self.dispatch_ignored_reason: str | None = None  # "boost" / "not_charging"
+        self._dhw: dict[str, DhwRuntime] = {}  # 0.13.0: hot water schedule per Fjord entry
+        self._dhw_plans: dict[str, DhwPlan] = {}
+        self._dhw_active = False
         self._store = HubStore(hass, HUB_STORE_VERSION, hub_store_key(entry.entry_id))
         self.presence = PresenceState()
         self.config_version = 0
@@ -658,6 +690,11 @@ class HubManager:
                 entity_id for entity_id, ext in self._external.items() if ext.managed
             ),
             "trv_backoff": self._trv_backoff.to_dict(),
+            "dhw": {
+                entry_id: rt.to_dict()
+                for entry_id, rt in self._dhw.items()
+                if self.hass.config_entries.async_get_entry(entry_id) is not None
+            },
         }
 
     @callback
@@ -670,6 +707,10 @@ class HubManager:
         self.cycles = CompressorCycles.from_dict(data.get("cycles"))
         self.guard = CycleGuard.from_dict(data.get("cycle_guard"))
         self._trv_backoff = TrvBackoff.from_dict(data.get("trv_backoff"))
+        dhw = data.get("dhw")
+        if isinstance(dhw, Mapping):
+            self._dhw = {str(entry_id): DhwRuntime.from_dict(raw) for entry_id, raw in dhw.items()}
+            self._dhw_active = any(rt.phase is not None for rt in self._dhw.values())
         managed = data.get("external_managed")
         if isinstance(managed, list):
             for entity_id in managed:
@@ -787,6 +828,11 @@ class HubManager:
         self._dispatch_entity_id = self._resolve_dispatch_entity()
         if self._dispatch_entity_id is not None:
             watched.add(self._dispatch_entity_id)
+        self._charging_entity_id = (
+            self._resolve_charging_entity() if self._dispatch_entity_id is not None else None
+        )
+        if self._charging_entity_id is not None:
+            watched.add(self._charging_entity_id)
         if watched:
             self._track_unsub = async_track_state_change_event(
                 self.hass, sorted(watched), self._on_state_change
@@ -1007,11 +1053,40 @@ class HubManager:
                 )
         return pick_dispatch_entity(setting, candidates)
 
+    def _resolve_charging_entity(self) -> str | None:
+        """Return the charging entity the ``dispatch_charging_entity`` setting names (0.13.0).
+
+        Automatic: ``binary_sensor`` entities with device class ``battery_charging`` (registry
+        device class / original device class, or the state's ``device_class`` attribute).
+        """
+        setting = self.settings.dispatch_charging_entity
+        candidates: dict[str, str | None] = {}
+        if setting == "":
+            for entry in er.async_get(self.hass).entities.values():
+                if (
+                    entry.domain == "binary_sensor"
+                    and entry.disabled_by is None
+                    and (entry.device_class or entry.original_device_class) == CHARGING_DEVICE_CLASS
+                ):
+                    candidates[entry.entity_id] = entry.platform
+            for state in self.hass.states.async_all("binary_sensor"):
+                if (
+                    state.entity_id not in candidates
+                    and state.attributes.get("device_class") == CHARGING_DEVICE_CLASS
+                ):
+                    registry_entry = er.async_get(self.hass).async_get(state.entity_id)
+                    candidates[state.entity_id] = (
+                        registry_entry.platform if registry_entry is not None else None
+                    )
+        return pick_charging_entity(setting, candidates.items())
+
     def _price_timeline(self, now: float) -> tuple[PriceTimeline, bool]:
         """Price levels (native resolution, dispatch windows on top) and whether dispatch is on.
 
         Uses the smart manager's ``price_slots`` (``hour_prices`` as one-hour slots when a
-        source has none).
+        source has none). 0.13.0: a dispatch counts only when it is not a bump / boost charge
+        and the charging entity (if any) is on; :attr:`dispatch_ignored_reason` says why one
+        was ignored.
         """
         smart = self.smart
         tariff: list[LevelSlot] = []
@@ -1019,12 +1094,32 @@ class HubManager:
             slots = smart.price_slots or hour_slots(smart.hour_prices)
             tariff = classify_slots(slots, smart.tz)
         active = False
+        ignored: str | None = None
         windows: list[tuple[float, float]] = []
         if self._dispatch_entity_id is not None:
             state = self.hass.states.get(self._dispatch_entity_id)
             if state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
-                active = state.state == STATE_ON
-                windows = dispatch_windows(active=active, attributes=state.attributes, now_ms=now)
+                charging: bool | None = None
+                if self._charging_entity_id is not None:
+                    charging_state = self.hass.states.get(self._charging_entity_id)
+                    charging = charging_state is not None and charging_state.state == STATE_ON
+                result = evaluate_dispatch(
+                    state_on=state.state == STATE_ON,
+                    attributes=state.attributes,
+                    now_ms=now,
+                    charging=charging,
+                )
+                active, windows, ignored = result.active, result.windows, result.ignored_reason
+        if ignored != self.dispatch_ignored_reason:
+            if ignored is not None:
+                _LOGGER.info(
+                    "%s: Octopus dispatch ignored (%s): not billed at the cheap rate",
+                    self.entry.title,
+                    "bump / boost charge" if ignored == "boost" else "the car is not charging",
+                )
+            elif self.dispatch_ignored_reason is not None:
+                _LOGGER.info("%s: Octopus dispatch no longer ignored", self.entry.title)
+        self.dispatch_ignored_reason = ignored
         return PriceTimeline(tariff, windows), active
 
     def _evaluate_schedule(self, room: Room, rt: RoomRuntime, now_dt: datetime) -> None:
@@ -1163,6 +1258,13 @@ class HubManager:
                 and self._sensor_usable_for_trvs(room, now)
             )
             trv_status: list[dict[str, Any]] = []
+            # 0.13.0: limiter strategy = valves open, closing only above target + offset
+            limiter_offset = trv_limiter_offset(
+                settings.trv_strategy,
+                state.effective_mode,
+                state.target,
+                settings.trv_limiter_offset_c,
+            )
             for trv in trvs:
                 seen_trvs.add(trv.entity_id)
                 external_active = self._plan_external_sensor(
@@ -1198,6 +1300,7 @@ class HubManager:
                         last_write_ms=self._trv_writes.get(trv.entity_id),
                         now_ms=now,
                         last_command=self._trv_commands.get(trv.entity_id),
+                        offset=limiter_offset,
                     )
                     if plan.command is not None:
                         writes.append((trv.entity_id, plan.command))
@@ -1222,7 +1325,15 @@ class HubManager:
                 valve_rooms += 1
                 if not known:
                     no_valve_rooms.append(room.id)
-            statuses.append(self._room_status_dict(room, rt, state, trv_status))
+            statuses.append(
+                self._room_status_dict(
+                    room,
+                    rt,
+                    state,
+                    trv_status,
+                    trv_strategy="limiter" if limiter_offset > 0 else "regulate",
+                )
+            )
 
         # TRVs the hub switched to their external sensor that left every room: switch them back
         for entity_id, ext in list(self._external.items()):
@@ -1254,6 +1365,9 @@ class HubManager:
         if self._too_many_rooms:
             warnings.append({"key": "too_many_rooms"})
         self.demand = house_demand(states)
+        dhw_writes = self._evaluate_dhw(
+            now, levels, dispatch_active or levels.level_at(now) == CHEAP, due
+        )
         await self._async_control_heat_pump(now, warnings)
         self._push_smart_input()
         if self.flow_active and self.smart is not None and not self.smart.applies_setpoint:
@@ -1271,6 +1385,12 @@ class HubManager:
                 self.hass,
                 self._async_write_external_sensors(external_writes),
                 "adlar_heatpump hub TRV external sensor writes",
+            )
+        for entry_id, values in dhw_writes:
+            self.entry.async_create_task(
+                self.hass,
+                self._async_write_dhw(entry_id, values),
+                "adlar_heatpump hub hot water schedule writes",
             )
         self._schedule_due(min(due) if due else None, now)
         self._notify()
@@ -1851,7 +1971,13 @@ class HubManager:
         }
 
     def _room_status_dict(
-        self, room: Room, rt: RoomRuntime, state: RoomState, trvs: list[dict[str, Any]]
+        self,
+        room: Room,
+        rt: RoomRuntime,
+        state: RoomState,
+        trvs: list[dict[str, Any]],
+        *,
+        trv_strategy: str = "regulate",
     ) -> dict[str, Any]:
         return {
             "id": room.id,
@@ -1880,6 +2006,7 @@ class HubManager:
                 "for_change_at": iso_from_ms(rt.preheat.for_change_ms),
             },
             "price_adjust_c": state.price_adjust_c,
+            "trv_strategy": trv_strategy,  # 0.13.0: the strategy applied to this room now
             "accuracy": [accuracy_status(entry) for entry in rt.accuracy.entries[-5:]],
             "entities": {
                 kind: self._entity_id(platform, room_unique_id(self.device_id, room.id, kind))
@@ -2056,6 +2183,9 @@ class HubManager:
             "boost_c": weighted_price_shift(self.room_states) if self.settings.price_aware else 0.0,
             "until": iso_from_ms(self.price_until_ms),
             "dispatch_entity": self._dispatch_entity_id,
+            # 0.13.0: why the dispatch is not counted as cheap ("boost" / "not_charging")
+            "dispatch_ignored_reason": self.dispatch_ignored_reason,
+            "charging_entity": self._charging_entity_id,
         }
 
     def cycling_status(self) -> dict[str, Any]:
@@ -2402,6 +2532,7 @@ class HubManager:
             "cost_today": num(values.get("energy_cost_daily")),
             "cop_last_cycle": num(values.get("hot_water_cop_last_cycle")),
             "cop_7d": num(values.get("hot_water_cop_7d")),
+            "schedule": self._dhw_status(entry.entry_id),
             "entities": {
                 name: self._water_heater_entity(name, platform, key, coordinator.device_id, smart)
                 for name, (platform, key) in WATER_HEATER_ENTITY_KEYS.items()
@@ -2422,6 +2553,138 @@ class HubManager:
                 None,
             )
         return self._entity_id(platform, f"{device_id}_{key}")
+
+    # ---- hot water schedule (0.13.0, :mod:`..core.hub.dhw`)
+
+    def _dhw_device(self, entry: ConfigEntry[Any]) -> DhwDevice | None:
+        """Return what a Fjord reports, None when its profile cannot be scheduled."""
+        runtime = entry.runtime_data
+        coordinator = runtime.coordinator
+        profile = runtime.profile
+        if profile.find(KEY_HEAT_PUMP) is None or profile.find(KEY_SETPOINT) is None:
+            return None
+
+        def present(key: str) -> bool:
+            defn = profile.find(key)
+            return defn is not None and coordinator.has_dp(defn.dp)
+
+        if not present(KEY_HEAT_PUMP):
+            return None
+        available = coordinator.connected
+
+        def flag(key: str) -> bool | None:
+            value = coordinator.get_value(key) if available else None
+            return value if isinstance(value, bool) else None
+
+        def num(key: str) -> float | None:
+            return _float(coordinator.get_value(key)) if available else None
+
+        heater = profile.water_heater
+        return DhwDevice(
+            available=available,
+            water_temp=num("water_temperature"),
+            heat_pump_enabled=flag(KEY_HEAT_PUMP),
+            heater_enabled=flag(KEY_HEATER),
+            setpoint=num(KEY_SETPOINT),
+            heater_setpoint=num(KEY_HEATER_SETPOINT),
+            disinfection_active=available
+            and coordinator.get_value("disinfection_state") == "active",
+            has_heater=present(KEY_HEATER),
+            has_heater_setpoint=present(KEY_HEATER_SETPOINT),
+            max_setpoint=float(heater.max_temp) if heater is not None else 63.0,
+        )
+
+    def _evaluate_dhw(
+        self, now: float, timeline: PriceTimeline, cheap_now: bool, due: list[float]
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Plan the hot water schedule of every Fjord; returns the writes per entry."""
+        active = self.config.enabled and self.settings.dhw_schedule != "off"
+        if active != self._dhw_active:
+            _LOGGER.info(
+                "%s: hot water schedule %s",
+                self.entry.title,
+                "on (Fjord heated in cheap periods)"
+                if active
+                else "off: the Fjord water heaters are left as they are",
+            )
+            self._dhw_active = active
+            self._schedule_save()
+        settings = DhwSettings.from_settings(self.settings)
+        if not active:
+            settings = DhwSettings()  # mode "off": clears the runtime, writes nothing
+        writes: list[tuple[str, dict[str, Any]]] = []
+        plans: dict[str, DhwPlan] = {}
+        for entry in self._water_heater_entries():
+            device = self._dhw_device(entry)
+            if device is None:
+                continue
+            rt = self._dhw.setdefault(entry.entry_id, DhwRuntime())
+            before = rt.to_dict()
+            plan = plan_dhw(
+                settings,
+                rt,
+                device,
+                cheap_now=cheap_now,
+                timeline=timeline,
+                now_ms=now,
+                tz=self.time_zone,
+            )
+            plans[entry.entry_id] = plan
+            for line in plan.log:
+                _LOGGER.info("%s: hot water schedule: %s", entry.title, line)
+            if plan.writes:
+                writes.append((entry.entry_id, dict(plan.writes)))
+            if plan.due_ms is not None and active:
+                due.append(plan.due_ms)
+            if rt.to_dict() != before:
+                self._schedule_save()
+        self._dhw_plans = plans
+        return writes
+
+    async def _async_write_dhw(self, entry_id: str, values: dict[str, Any]) -> None:
+        """Write a Fjord through its coordinator (same path as its own entities)."""
+        entry = self.hass.config_entries.async_get_entry(entry_id)
+        rt = self._dhw.get(entry_id)
+        if entry is None or rt is None or entry not in self._water_heater_entries():
+            return
+        title = entry.title
+        try:
+            async with asyncio.timeout(TRV_WRITE_TIMEOUT):
+                await entry.runtime_data.coordinator.async_write_values(values)
+        except Exception as err:  # noqa: BLE001 - retried at the next evaluation
+            rt.write_failed(_now_ms())
+            _LOGGER.warning(
+                "%s: hot water schedule: writing %s failed: %s (retrying in a minute)",
+                title,
+                values,
+                err,
+            )
+            self._schedule_save()
+            return
+        _LOGGER.info("%s: hot water schedule wrote %s", title, values)
+        self._schedule_save()
+        self._notify_status()
+
+    def _dhw_status(self, entry_id: str) -> dict[str, Any]:
+        """``WaterHeaterStatus.schedule``."""
+        plan = self._dhw_plans.get(entry_id)
+        rt = self._dhw.get(entry_id)
+        mode = self.settings.dhw_schedule if self.config.enabled else "off"
+        if plan is None:
+            return {
+                "mode": mode,
+                "state": "off",
+                "next_start": None,
+                "target": None,
+                "user_override": False,
+            }
+        return {
+            "mode": mode,
+            "state": plan.state,
+            "next_start": iso_from_ms(plan.next_start_ms),
+            "target": plan.target,
+            "user_override": rt.user_override if rt is not None else False,
+        }
 
     # ------------------------------------------------------------------ areas
 
@@ -2595,6 +2858,13 @@ class HubManager:
                     for value in (entity_id, old_entity_id)
                 )
                 and self._resolve_dispatch_entity() != self._dispatch_entity_id
+            ) or (
+                self._dispatch_entity_id is not None
+                and any(
+                    isinstance(value, str) and value.startswith("binary_sensor.")
+                    for value in (entity_id, old_entity_id)
+                )
+                and self._resolve_charging_entity() != self._charging_entity_id
             ):
                 self._resubscribe()
                 self._schedule_evaluate(EVALUATE_DELAY)

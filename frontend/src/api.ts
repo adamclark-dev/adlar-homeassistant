@@ -55,6 +55,16 @@ const SETTINGS_DEFAULTS: Pick<
   | "heat_off_margin_c"
   | "heat_off_delay_min"
   | "heat_off_outdoor_c"
+  | "trv_strategy"
+  | "trv_limiter_offset_c"
+  | "dispatch_charging_entity"
+  | "dhw_schedule"
+  | "dhw_target_c"
+  | "dhw_allow_heater"
+  | "dhw_topup_below_c"
+  | "dhw_legionella"
+  | "dhw_legionella_day"
+  | "dhw_legionella_c"
   | "report_notify"
   | "report_day"
   | "report_time"
@@ -76,6 +86,16 @@ const SETTINGS_DEFAULTS: Pick<
   heat_off_margin_c: 0.5,
   heat_off_delay_min: 30,
   heat_off_outdoor_c: 16,
+  trv_strategy: "regulate",
+  trv_limiter_offset_c: 1.5,
+  dispatch_charging_entity: "",
+  dhw_schedule: "off",
+  dhw_target_c: 50,
+  dhw_allow_heater: false,
+  dhw_topup_below_c: 0,
+  dhw_legionella: true,
+  dhw_legionella_day: "sun",
+  dhw_legionella_c: 60,
   report_notify: "",
   report_day: "sun",
   report_time: "18:00",

@@ -144,6 +144,8 @@ async def test_status_fields_and_rate_sensor(hass: HomeAssistant, aurora_fake: F
         "boost_c": 0.0,
         "until": None,
         "dispatch_entity": None,
+        "dispatch_ignored_reason": None,
+        "charging_entity": None,
     }
     house = status["entities"]
     assert set(house) == {
@@ -297,6 +299,8 @@ async def test_price_aware(
         "boost_c": 0.0,
         "until": None,
         "dispatch_entity": None,
+        "dispatch_ignored_reason": None,
+        "charging_entity": None,
     }
     assert status["rooms"][0]["price_adjust_c"] == 0.0
 
@@ -321,6 +325,8 @@ async def test_price_aware(
         "boost_c": 0.5,
         "until": "2026-12-02T16:00:00+00:00",
         "dispatch_entity": None,
+        "dispatch_ignored_reason": None,
+        "charging_entity": None,
     }
     room = status["rooms"][0]
     assert room["effective_mode"] == "comfort"
@@ -347,6 +353,8 @@ async def test_price_aware(
         "boost_c": 0.0,
         "until": "2026-12-02T11:00:00+00:00",
         "dispatch_entity": None,
+        "dispatch_ignored_reason": None,
+        "charging_entity": None,
     }
     assert room["price_adjust_c"] == 0.0 and room["target"] == 17.0
 

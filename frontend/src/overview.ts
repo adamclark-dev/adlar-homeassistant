@@ -293,7 +293,28 @@ export class AdlarHubOverview extends LitElement {
     </p>`;
   }
 
-  // ---- hot water (Fjord, read only) ----
+  // ---- hot water (Fjord; heated on the hub's schedule when that is on, 0.13.0) ----
+
+  /** "Next heat: 23:30 to 50 °C", "Heating (cheap rate)", ... (null when the schedule is off). */
+  private _waterSchedule(w: WaterHeaterStatus): string | null {
+    const sch = w.schedule;
+    if (!sch || sch.mode === "off" || sch.state === "off") return null;
+    const to = sch.target !== null ? ` to ${fmtTemp(this.hass, sch.target)}` : "";
+    switch (sch.state) {
+      case "cheap_heating":
+        return `Heating (cheap rate)${to}`;
+      case "legionella":
+        return `Legionella heat-up (cheap rate)${to}`;
+      case "topup":
+        return `Top-up${to}`;
+      case "waiting": {
+        const next = parseTime(sch.next_start);
+        return next ? `Next heat: ${fmtWhen(this.hass, next)}${to}` : "Waiting for a cheap period";
+      }
+      default:
+        return null;
+    }
+  }
 
   private _waterState(w: WaterHeaterStatus): string {
     if (!w.available) return "Unavailable";
@@ -311,6 +332,7 @@ export class AdlarHubOverview extends LitElement {
     const state = this._waterState(w);
     const deviceHref = w.device_id ? `/config/devices/device/${encodeURIComponent(w.device_id)}` : null;
     const cop = w.cop_last_cycle !== null || w.cop_7d !== null;
+    const schedule = this._waterSchedule(w);
     return html`<section class="card water" aria-labelledby=${titleId}>
       <div class="house-head">
         <div>
@@ -325,6 +347,13 @@ export class AdlarHubOverview extends LitElement {
                   : nothing}
             Hot water: <strong>${state}</strong>
           </p>
+          ${schedule
+            ? html`<p class="muted hp-state">
+                Schedule: <strong>${schedule}</strong>${w.schedule?.user_override
+                  ? html` <span class="small">(changed on the unit; until the next period)</span>`
+                  : nothing}
+              </p>`
+            : nothing}
         </div>
         <div class="chips">
           ${w.available && w.power !== null
@@ -363,7 +392,9 @@ export class AdlarHubOverview extends LitElement {
         ? html`<p class="muted small">Last fault in the controller's log: ${w.fault}</p>`
         : nothing}
       <p class="water-foot muted small">
-        ${w.model} · shown only; the heating hub does not control it.
+        ${w.model} · ${schedule
+          ? "heated on the hub's hot water schedule (Settings)."
+          : "shown only; the heating hub does not control it."}
         ${deviceHref
           ? html`<a href=${deviceHref}>${icon(mdiOpenInNew)} Open device</a>`
           : nothing}
@@ -405,6 +436,12 @@ export class AdlarHubOverview extends LitElement {
       text = `Saving (expensive rate)${untilText}`;
     } else if (lvl && untilText) {
       text = `Electricity price: ${lvl.label}${untilText}`;
+    }
+    if (p.dispatch_ignored_reason) {
+      // 0.13.0: a dispatch that is not billed at the cheap rate
+      text += p.dispatch_ignored_reason === "boost"
+        ? " · Octopus dispatch ignored (bump charge)"
+        : " · Octopus dispatch ignored (car not charging)";
     }
     return html`<span class="chip price ${p.level ?? "unknown"}">
       ${lvl ? icon(p.source === "dispatch" ? mdiFlash : lvl.icon) : nothing}
