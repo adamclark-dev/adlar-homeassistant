@@ -264,6 +264,7 @@ export interface HubWarning {
   key: string;
   room_id?: string;
   entity_id?: string;
+  curve?: string;
 }
 
 export interface HubStatus {

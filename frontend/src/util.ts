@@ -129,6 +129,8 @@ const WARNING_TEXT: Record<string, string> = {
   sensor_unavailable: "A temperature sensor is unavailable",
   conflict: "A radiator valve is also controlled by another integration (RoomMind / Better Thermostat)",
   no_valve: "No valve position is known for a radiator valve; demand uses the room deficit only",
+  no_valve_any:
+    "Your TRVs don't report valve position, so demand is based on room temperatures",
   heat_pump_unavailable: "The heat pump is unavailable",
   dhw_only: "The heat pump is in a hot-water-only mode; space heating is not possible",
   no_rooms: "No rooms configured yet",
@@ -142,6 +144,10 @@ const WARNING_TEXT: Record<string, string> = {
     "Price-aware heating is on, but no electricity price data is available; it is inactive until prices arrive",
   heat_pump_off:
     "A room calls for heat but the heat pump was switched off outside the hub; switch it on to heat",
+  heating_curve_active:
+    "The heat pump's own heating curve is active and overrides the adaptive control setpoint. Set Heating curve to Off; for weather compensation use Positional mode with \"Copy once into the app curve\"",
+  trv_not_responding:
+    "A radiator valve does not respond to setpoint changes; the hub retries less and less often",
 };
 
 export const warningText = (hass: HomeAssistant, w: HubWarning, roomName?: string): string => {
@@ -149,6 +155,7 @@ export const warningText = (hass: HomeAssistant, w: HubWarning, roomName?: strin
   const parts: string[] = [];
   if (roomName) parts.push(roomName);
   if (w.entity_id) parts.push(entityName(hass, w.entity_id));
+  if (w.curve) parts.push(`curve ${w.curve}`);
   return parts.length ? `${base}: ${parts.join(" · ")}` : base;
 };
 

@@ -27,9 +27,12 @@ from custom_components.adlar_heatpump.core.hub.room import (
     room_temperature,
 )
 from custom_components.adlar_heatpump.core.hub.trv import (
+    TrvBackoff,
     TrvCommand,
     TrvInfo,
+    backoff_delay_ms,
     plan_trv,
+    trv_reported_change,
     trv_setpoint,
     valve_entity_rank,
     valve_from_attributes,
@@ -391,3 +394,29 @@ def test_plan_trv_does_not_repeat_the_same_command_within_the_interval() -> None
         last_command=off,
     )
     assert back_on.command == TrvCommand(hvac_mode="heat", temperature=21.0)
+
+
+def test_trv_backoff_doubles_up_to_30_minutes() -> None:
+    """Failed writes wait 1, 2, 4, 8, 16, 30, 30 min; success / a report resets."""
+    assert [backoff_delay_ms(n) / 60_000 for n in range(8)] == [0, 1, 2, 4, 8, 16, 30, 30]
+    assert backoff_delay_ms(200) == 30 * 60_000
+    backoff = TrvBackoff()
+    assert backoff.blocked_until("climate.a", 0) is None and not backoff.failing("climate.a")
+    assert backoff.failed("climate.a", 1000) == 1
+    assert backoff.blocked_until("climate.a", 1000) == 61_000
+    assert backoff.blocked_until("climate.a", 61_000) is None  # may retry
+    assert backoff.failed("climate.a", 61_000) == 2
+    assert backoff.blocked_until("climate.a", 62_000) == 181_000
+    assert backoff.failing("climate.a") and not backoff.failing("climate.b")
+    assert backoff.reset("climate.a")
+    assert not backoff.reset("climate.a")
+    assert backoff.blocked_until("climate.a", 62_000) is None
+
+
+def test_trv_reported_change() -> None:
+    """A new HVAC mode / setpoint (or availability) counts, a temperature report does not."""
+    old = {"temperature": 20, "current_temperature": 19}
+    assert not trv_reported_change("heat", old, "heat", {**old, "current_temperature": 19.5})
+    assert trv_reported_change("heat", old, "heat", {**old, "temperature": 21})
+    assert trv_reported_change("heat", old, "off", old)
+    assert trv_reported_change("unavailable", {}, "heat", old)

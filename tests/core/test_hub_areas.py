@@ -13,6 +13,7 @@ from custom_components.adlar_heatpump.core.hub.areas import (
     AreaEntity,
     apply_area,
     area_snapshot,
+    looks_like_trv,
     sync_rooms,
 )
 from custom_components.adlar_heatpump.core.hub.model import (
@@ -110,6 +111,39 @@ def test_snapshot_skips_disabled_own_and_conflicting_climates() -> None:
     ]
     snapshot = area_snapshot(entities, {"a": "A"}, CONFLICT, lambda _trv: None)
     assert snapshot["a"].trvs == ["climate.ok"]
+
+
+def test_only_radiator_valves_are_trvs() -> None:
+    """0.9.1: wall thermostats (Nest) are no TRVs; valve / name / bridge platform hints are."""
+    heat = ("heat", "off")
+    entities = [
+        # Nest wall thermostat: heat / off, no valve
+        AreaEntity(
+            "climate.living_room", "a", "nest", "d1", names=("Living Room",), hvac_modes=heat
+        ),
+        # a Nest never counts, even with a TRV-like name
+        AreaEntity("climate.radiator", "a", "nest", "d2", hvac_modes=heat),
+        # unknown platform: only with a valve or a TRV name
+        AreaEntity("climate.zone", "a", "tado", "d3", names=("Zone",), hvac_modes=heat),
+        AreaEntity("climate.study", "a", "tado", "d4", valve_hint=True, hvac_modes=heat),
+        AreaEntity("climate.hall", "a", "tuya", "d5", names=("TRVZB",), hvac_modes=heat),
+        AreaEntity("climate.bath", "a", "shelly", "d6", names=("Radiator thermostat",)),
+        AreaEntity("climate.kitchen", "a", "tuya", "d7", names=("Wall thermostat",)),
+        # Zigbee / Z-Wave bridges: TRVs, unless they can cool (air conditioner)
+        AreaEntity("climate.bed", "a", "zha", "d8", hvac_modes=heat),
+        AreaEntity("climate.attic", "a", "zwave_js", "d9"),
+        AreaEntity("climate.ac", "a", "mqtt", "d10", hvac_modes=("off", "heat", "cool")),
+    ]
+    snapshot = area_snapshot(entities, {"a": "A"}, CONFLICT, lambda _trv: None)
+    assert snapshot["a"].trvs == [
+        "climate.attic",
+        "climate.bath",
+        "climate.bed",
+        "climate.hall",
+        "climate.study",
+    ]
+    assert not looks_like_trv(entities[0])
+    assert looks_like_trv(AreaEntity("climate.trv_study_thermostat", "a", "tuya"))
 
 
 # ------------------------------------------------------------------ sync rules

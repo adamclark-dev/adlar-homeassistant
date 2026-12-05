@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import patch
 
@@ -19,6 +20,7 @@ from homeassistant.const import (
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -374,3 +376,120 @@ def _leaf_values(data: Any) -> list[Any]:
     if isinstance(data, (list, tuple)):
         return [leaf for value in data for leaf in _leaf_values(value)]
     return [data]
+
+
+async def test_history_store_migration_drops_scop(
+    hass: HomeAssistant, aurora_fake: FakeTuya, hass_storage: dict[str, Any]
+) -> None:
+    """0.9.1: the v1 COP history loses its (biased) SCOP data once; rolling COP is kept."""
+    from custom_components.adlar_heatpump.smart.const import history_store_key
+
+    entry = smart_entry()
+    now_ms = dt_util.utcnow().timestamp() * 1000
+    point = {
+        "timestamp": now_ms - 60_000,
+        "cop": 3.5,
+        "method": "direct_thermal",
+        "confidence": "high",
+    }
+    hass_storage[history_store_key(entry.entry_id)] = {
+        "version": 1,
+        "minor_version": 1,
+        "key": history_store_key(entry.entry_id),
+        "data": {
+            "rolling_cop": {"dataPoints": [point]},
+            "scop": {
+                "dailyData": [["2026-01-01", {"totalHours": 9, "measurements": []}]],
+                "currentSeasonStart": 2025,
+            },
+            "last_rolling_sample": now_ms - 60_000,
+            "last_scop_sample": now_ms - 60_000,
+        },
+    }
+    await setup_entry(hass, entry)
+    manager = _manager(entry)
+    assert manager.rolling.total_points == 1
+    assert manager.scop.get_seasonal_summary()["daysWithData"] == 0
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    stored = hass_storage[history_store_key(entry.entry_id)]
+    assert stored["version"] == 2
+    assert stored["data"]["scop"]["dailyData"] == []
+    assert "last_scop_sample" not in stored["data"]
+    assert "scop_hour" in stored["data"]
+
+
+async def test_scop_gets_one_energy_weighted_hour(
+    hass: HomeAssistant, aurora_fake: FakeTuya
+) -> None:
+    """COP results of a clock hour become one energy-weighted SCOP measurement."""
+    from custom_components.adlar_heatpump.core.cop.cop_calculator import (
+        COPDataSources,
+        COPResult,
+    )
+
+    entry = smart_entry()
+    await setup_entry(hass, entry)
+    manager = _manager(entry)
+    hour = 3_600_000
+    start = datetime(2026, 1, 5, 10, 0, tzinfo=UTC).timestamp() * 1000
+    data = COPDataSources(electrical_power=1000, ambient_temperature=4.0)
+    for step in range(40):  # 20 minutes: 1 minute at COP 1.5 (1500 W), then COP 4 (1000 W)
+        low = step < 2
+        result = COPResult(
+            cop=1.5 if low else 4.0,
+            method="direct_thermal",
+            confidence="high",
+            data_sources={"electricalPower": {"value": 1500 if low else 1000}},
+        )
+        manager._add_scop(result, data, start + step * 30_000)
+    assert manager.scop.get_seasonal_summary()["totalHours"] == 0
+    manager._flush_scop(start + hour + 1000)
+    summary = manager.scop.get_seasonal_summary()
+    assert summary["totalHours"] == 1
+    measurement = manager.scop.export_data()["dailyData"][0][1]["measurements"][0]
+    expected = (1.5 * 1500 + 4.0 * 1000 * 19) / (1500 + 1000 * 19)
+    assert measurement["cop"] == pytest.approx(expected)
+    assert measurement["timestamp"] == start
+    assert measurement["ambientTemperature"] == pytest.approx(4.0)
+
+
+async def test_heating_curve_repair_issue(hass: HomeAssistant, aurora_fake: FakeTuya) -> None:
+    """A heating curve that overrides the applied adaptive setpoint raises a repair issue."""
+    from homeassistant.helpers import issue_registry as ir
+
+    hass.states.async_set(INDOOR, "20.4", {ATTR_UNIT_OF_MEASUREMENT: "°C"})
+    entry = smart_entry(options=_sources(indoor_temperature=INDOOR))
+    await setup_entry(hass, entry)
+    manager = _manager(entry)
+    issue_id = f"heating_curve_overrides_setpoint_{entry.entry_id}"
+    registry = ir.async_get(hass)
+    assert aurora_fake.status_dps["13"] == "H5"
+    assert registry.async_get_issue(DOMAIN, issue_id) is None  # adaptive control is off
+
+    await manager.async_set_adaptive_enabled(True)
+    assert registry.async_get_issue(DOMAIN, issue_id) is None  # simulating only
+    manager.set_apply_setpoint(True)
+    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    assert issue.severity == ir.IssueSeverity.WARNING
+    assert not issue.is_fixable
+    assert issue.translation_placeholders == {"name": entry.title, "curve": "H5"}
+    assert manager.heating_curve_conflict == "H5"
+
+    aurora_fake.push({13: "OFF"})
+    await wait_for(lambda: registry.async_get_issue(DOMAIN, issue_id) is None)
+    assert manager.heating_curve_conflict is None
+
+    aurora_fake.push({13: "L2"})
+    await wait_for(lambda: registry.async_get_issue(DOMAIN, issue_id) is not None)
+    assert registry.async_get_issue(DOMAIN, issue_id).translation_placeholders["curve"] == "L2"
+
+    manager.set_apply_setpoint(False)
+    assert registry.async_get_issue(DOMAIN, issue_id) is None
+    manager.set_apply_setpoint(True)
+    assert registry.async_get_issue(DOMAIN, issue_id) is not None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get_issue(DOMAIN, issue_id) is None

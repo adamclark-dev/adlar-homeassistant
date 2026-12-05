@@ -1398,6 +1398,10 @@
     "device_unreachable": {
       "title": "{name} est injoignable",
       "description": "{name} est injoignable depuis plus de {minutes} minutes et n'a pas non plus été trouvée sur le réseau local (elle a peut-être une nouvelle adresse IP).\n\nVérifiez que :\n- la pompe à chaleur est alimentée et connectée au Wi-Fi (elle apparaît en ligne dans l'application Smart Life / Tuya Smart) ;\n- elle se trouve sur le même réseau / VLAN que Home Assistant : ses diffusions UDP sur les ports 6666, 6667 et 7000 doivent atteindre Home Assistant (Home Assistant dans Docker nécessite pour cela le mode réseau host).\n\nSi vous connaissez son adresse actuelle, ouvrez l'intégration et choisissez **Reconfigurer** pour la saisir. Astuce : réservez une adresse IP fixe pour la pompe à chaleur dans votre routeur (réservation DHCP).\n\nCe message disparaît dès que la pompe à chaleur est de nouveau joignable."
+    },
+    "heating_curve_overrides_setpoint": {
+      "title": "{name} : la courbe de chauffe {curve} écrase la régulation adaptative",
+      "description": "La régulation adaptative écrit la consigne de température d'eau de {name}, mais la courbe de chauffe propre de la pompe à chaleur ({curve}) est active. Avec une courbe active, la pompe à chaleur écrase la consigne écrite en quelques secondes, et les deux se contredisent sans cesse.\n\nRéglez la **Courbe de chauffe** de {name} sur **Arrêt**. Pour une régulation selon la météo, utilisez plutôt le mode de régulation **Positionnel** et, pour conserver votre courbe actuelle, choisissez **Copier une fois dans la courbe de l'app** dans les options de la régulation adaptative.\n\nCe problème disparaît lorsque la courbe de chauffe est sur Arrêt ou que la régulation adaptative n'applique plus sa consigne."
     }
   },
   "services": {

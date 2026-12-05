@@ -1398,6 +1398,10 @@
     "device_unreachable": {
       "title": "{name} cannot be reached",
       "description": "{name} has not been reachable for more than {minutes} minutes, and it was not found on the local network either (it may have a new IP address).\n\nCheck that:\n- the heat pump is powered and connected to Wi-Fi (it shows as online in the Smart Life / Tuya Smart app);\n- it is on the same network / VLAN as Home Assistant: its UDP broadcasts on ports 6666, 6667 and 7000 must reach Home Assistant (Home Assistant in Docker needs host networking for this).\n\nIf you know its current address, open the integration and choose **Reconfigure** to enter it. Tip: reserve a fixed IP address for the heat pump in your router (DHCP reservation).\n\nThis message disappears as soon as the heat pump is reachable again."
+    },
+    "heating_curve_overrides_setpoint": {
+      "title": "{name}: heating curve {curve} overrides adaptive control",
+      "description": "Adaptive control writes the water temperature setpoint of {name}, but the heat pump's own heating curve ({curve}) is active. With a curve active the heat pump overwrites the written setpoint within seconds, so the two keep fighting.\n\nSet **Heating curve** of {name} to **Off**. For weather compensation, use the adaptive control mode **Positional** instead and, to keep your current curve, choose **Copy once into the app curve** in the adaptive control options.\n\nThis issue disappears when the heating curve is Off or adaptive control no longer applies its setpoint."
     }
   },
   "services": {

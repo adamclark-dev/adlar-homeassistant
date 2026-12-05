@@ -1398,6 +1398,10 @@
     "device_unreachable": {
       "title": "{name} ist nicht erreichbar",
       "description": "{name} ist seit mehr als {minutes} Minuten nicht erreichbar und wurde auch im lokalen Netzwerk nicht gefunden (sie könnte eine neue IP-Adresse haben).\n\nPrüfe, ob:\n- die Wärmepumpe Strom hat und mit dem WLAN verbunden ist (sie wird in der Smart Life- / Tuya Smart-App als online angezeigt);\n- sie im selben Netzwerk / VLAN wie Home Assistant ist: ihre UDP-Broadcasts auf den Ports 6666, 6667 und 7000 müssen Home Assistant erreichen (Home Assistant in Docker braucht dafür Host-Networking).\n\nWenn du die aktuelle Adresse kennst, öffne die Integration und wähle **Neu konfigurieren**, um sie einzugeben. Tipp: Reserviere im Router eine feste IP-Adresse für die Wärmepumpe (DHCP-Reservierung).\n\nDiese Meldung verschwindet, sobald die Wärmepumpe wieder erreichbar ist."
+    },
+    "heating_curve_overrides_setpoint": {
+      "title": "{name}: Heizkurve {curve} überschreibt die adaptive Regelung",
+      "description": "Die adaptive Regelung schreibt den Sollwert der Wassertemperatur von {name}, aber die eigene Heizkurve der Wärmepumpe ({curve}) ist aktiv. Mit aktiver Kurve überschreibt die Wärmepumpe den geschriebenen Sollwert innerhalb von Sekunden, sodass beide gegeneinander arbeiten.\n\nStelle die **Heizkurve** von {name} auf **Aus**. Für eine witterungsgeführte Regelung verwende stattdessen den Regelmodus **Positionell** und wähle, um deine aktuelle Kurve zu behalten, **Einmalig in die App-Kurve übernehmen** in den Optionen der adaptiven Regelung.\n\nDiese Meldung verschwindet, sobald die Heizkurve auf Aus steht oder die adaptive Regelung ihren Sollwert nicht mehr anwendet."
     }
   },
   "services": {

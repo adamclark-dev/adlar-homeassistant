@@ -18,6 +18,20 @@ TRV candidates: climate entities that are enabled, not this integration's (the c
 them ``own``), not of a platform that controls TRVs itself (RoomMind / Better Thermostat) or
 on a device that has such a climate entity, and not otherwise known to be controlled by one
 (``AreaEntity.conflict``). Room ids for new rooms come from the caller (no randomness here).
+
+Only climate entities that look like a radiator valve are TRVs (0.9.1, :func:`looks_like_trv`;
+before, every climate entity was, and a wall thermostat such as a Nest got the hub's setpoints):
+
+* never: a known wall-thermostat / HVAC platform (:data:`NON_TRV_PLATFORMS`: Nest, ecobee,
+  Honeywell, ...) or an entity with a cooling / fan / dry HVAC mode (a TRV only heats);
+* yes: it reports a valve opening (attribute or same-device valve entity, ``valve_hint``), or
+  its device model / name or entity id / name contains a TRV word (:data:`TRV_NAME_HINTS`:
+  ``TRV``, radiator, valve, ...), or its platform is a Zigbee / Z-Wave / Homematic bridge
+  (:data:`TRV_PLATFORMS`) where climate entities are almost always radiator valves;
+* otherwise not. tado and Netatmo climate entities are zones / rooms that may be a wall
+  thermostat, and cloud platforms such as Tuya also expose wall thermostats and heaters, so
+  they are not TRVs by platform (only by valve or name). Hand-picked TRVs of rooms that do
+  not follow an area are never filtered.
 """
 
 from __future__ import annotations
@@ -29,6 +43,39 @@ from .model import MAX_NAME_LENGTH, MAX_ROOMS, Room, valid_entity_id
 
 TEMPERATURE_CLASS = "temperature"
 WINDOW_CLASSES = frozenset({"window", "door", "opening"})
+
+# wall thermostats / HVAC controllers: never a radiator valve
+NON_TRV_PLATFORMS = frozenset(
+    {
+        "nest",
+        "ecobee",
+        "honeywell",
+        "lyric",
+        "venstar",
+        "radiotherm",
+        "nexia",
+        "sensibo",
+        "generic_thermostat",
+    }
+)
+# Zigbee / Z-Wave / Homematic bridges: their climate entities are (almost) always TRVs
+TRV_PLATFORMS = frozenset(
+    {"zha", "mqtt", "zwave_js", "deconz", "homematicip_cloud", "homematic", "fritzbox"}
+)
+# words in a device model / name or entity id / name that mark a radiator valve
+TRV_NAME_HINTS = (
+    "trv",
+    "radiator",
+    "radiateur",
+    "heizkörper",
+    "heizkoerper",
+    "thermostatkopf",
+    "valve",
+    "vanne",
+    "radiatorkraan",
+)
+# HVAC modes a radiator valve never has
+NON_TRV_MODES = frozenset({"cool", "heat_cool", "dry", "fan_only"})
 
 
 @dataclass(slots=True, frozen=True)
@@ -43,11 +90,30 @@ class AreaEntity:
     disabled: bool = False
     own: bool = False
     conflict: bool = False
+    # climate entities only (filled by the caller): reports a valve opening (attribute or
+    # same-device valve entity), device model / name and entity name texts, HVAC modes
+    valve_hint: bool = False
+    names: tuple[str, ...] = ()
+    hvac_modes: tuple[str, ...] = ()
 
     @property
     def domain(self) -> str:
         """Entity domain (the part before the dot)."""
         return self.entity_id.split(".", 1)[0]
+
+
+def looks_like_trv(entity: AreaEntity) -> bool:
+    """Whether a climate entity looks like a radiator valve (rules in the module docstring)."""
+    if entity.platform in NON_TRV_PLATFORMS:
+        return False
+    if any(mode in NON_TRV_MODES for mode in entity.hvac_modes):
+        return False
+    if entity.valve_hint:
+        return True
+    text = " ".join((entity.entity_id, *entity.names)).casefold()
+    if any(hint in text for hint in TRV_NAME_HINTS):
+        return True
+    return entity.platform in TRV_PLATFORMS
 
 
 @dataclass(slots=True)
@@ -110,6 +176,7 @@ def area_snapshot(
             entity.platform in conflict_platforms
             or entity.conflict
             or (entity.device_id is not None and entity.device_id in conflict_devices)
+            or not looks_like_trv(entity)
         ):
             continue
         snapshot[entity.area_id].trvs.append(entity.entity_id)

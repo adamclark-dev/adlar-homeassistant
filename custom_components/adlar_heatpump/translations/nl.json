@@ -1398,6 +1398,10 @@
     "device_unreachable": {
       "title": "{name} is niet bereikbaar",
       "description": "{name} is al meer dan {minutes} minuten niet bereikbaar en is ook niet gevonden op het lokale netwerk (mogelijk heeft hij een nieuw IP-adres).\n\nControleer of:\n- de warmtepomp stroom heeft en met wifi verbonden is (hij staat online in de Smart Life / Tuya Smart-app);\n- hij in hetzelfde netwerk / VLAN zit als Home Assistant: zijn UDP-broadcasts op poort 6666, 6667 en 7000 moeten Home Assistant bereiken (Home Assistant in Docker heeft daarvoor host-networking nodig).\n\nAls je het huidige adres weet, open dan de integratie en kies **Opnieuw configureren** om het in te voeren. Tip: reserveer in je router een vast IP-adres voor de warmtepomp (DHCP-reservering).\n\nDeze melding verdwijnt zodra de warmtepomp weer bereikbaar is."
+    },
+    "heating_curve_overrides_setpoint": {
+      "title": "{name}: verwarmingscurve {curve} overschrijft adaptieve regeling",
+      "description": "Adaptieve regeling schrijft het setpoint van de watertemperatuur van {name}, maar de eigen verwarmingscurve van de warmtepomp ({curve}) staat aan. Met een actieve curve overschrijft de warmtepomp het geschreven setpoint binnen enkele seconden, zodat beide blijven vechten.\n\nZet **Verwarmingscurve** van {name} op **Uit**. Gebruik voor weersafhankelijke regeling in plaats daarvan de regelmodus **Positioneel** en kies, om je huidige curve te behouden, **Eenmalig overnemen in de app-stooklijn** in de opties van adaptieve regeling.\n\nDeze melding verdwijnt zodra de verwarmingscurve op Uit staat of adaptieve regeling zijn setpoint niet meer toepast."
     }
   },
   "services": {

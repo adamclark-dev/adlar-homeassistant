@@ -400,3 +400,59 @@ async def test_websocket_areas_need_admin(
         await client.send_json_auto_id(message)
         msg = await client.receive_json()
         assert msg["error"]["code"] == "unauthorized"
+
+
+async def test_wall_thermostat_is_not_a_trv(hass: HomeAssistant, aurora_fake: FakeTuya) -> None:
+    """0.9.1: a Nest thermostat is no TRV; a room that only had one is removed by the sync."""
+    from custom_components.adlar_heatpump.core.hub.model import Room
+
+    study = _area(hass, "Study")
+    hall = _area(hass, "Hall")
+    trv = _entity(hass, "climate", "study_trv", study)
+    study_nest = _entity(hass, "climate", "study_nest", study, platform="nest")
+    hall_nest = _entity(hass, "climate", "hall_nest", hall, platform="nest")
+    # a cloud platform: a TRV only by its device model
+    tuya = MockConfigEntry(domain="tuya")
+    tuya.add_to_hass(hass)
+    kitchen = _area(hass, "Kitchen")
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=tuya.entry_id, identifiers={("tuya", "kitchen")}, model="TRVZB"
+    )
+    dr.async_get(hass).async_update_device(device.id, area_id=kitchen)
+    kitchen_trv = _entity(hass, "climate", "kitchen", None, platform="tuya", device_id=device.id)
+    _entity(hass, "climate", "kitchen_wall", kitchen, platform="tuya")
+    _mock_trv_services(hass)
+    entry = make_entry("aurora")
+    await setup_entry(hass, entry)
+    hub = _hub(entry)
+    assert _room_by_area(hub, study).trvs == [trv]
+    assert _room_by_area(hub, hall) is None
+    assert _room_by_area(hub, kitchen).trvs == [kitchen_trv]
+
+    # rooms created by 0.9.0 with the thermostat as TRV
+    study_room = _room_by_area(hub, study)
+    hub.config.rooms[hub.config.rooms.index(study_room)] = Room(
+        id=study_room.id,
+        name="Study",
+        area_id=study,
+        trvs=[study_nest, trv],
+        follow_area=True,
+        auto_created=True,
+        area_name="Study",
+    )
+    hub.config.rooms.append(
+        Room(
+            id="hall_room",
+            name="Hall",
+            area_id=hall,
+            trvs=[hall_nest],
+            follow_area=True,
+            auto_created=True,
+            area_name="Hall",
+        )
+    )
+    result = await hub.async_sync_areas()
+    assert result is not None
+    assert result.removed == ["hall_room"]
+    assert _room_by_area(hub, study).trvs == [trv]
+    assert _room_by_area(hub, hall) is None

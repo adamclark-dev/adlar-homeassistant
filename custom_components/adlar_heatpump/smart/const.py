@@ -18,6 +18,8 @@ from ..const import DOMAIN, EVENT_ADLAR as _EVENT_ADLAR
 EVENT_ADLAR: Final = _EVENT_ADLAR
 
 STORE_VERSION: Final = 1
+# 2 (0.9.1): SCOP history dropped once (it was built from biased instantaneous samples)
+HISTORY_STORE_VERSION: Final = 2
 SAVE_DELAY: Final = 60  # seconds (debounced Store writes)
 HISTORY_SAVE_DELAY: Final = 600  # seconds (rolling COP + SCOP history Store)
 
@@ -51,8 +53,6 @@ DAILY_REPORT_HOUR: Final = 23
 ROLLING_COP_UPDATE_MS: Final = 5 * 60 * 1000
 # At most one rolling-COP point per 5 min: 30 days = 8640 points, under the 10_000 safety cap.
 ROLLING_COP_SAMPLE_MS: Final = 5 * 60 * 1000
-# SCOP counts every measurement as one hour of operation, so sample hourly.
-SCOP_SAMPLE_MS: Final = 60 * 60 * 1000
 IDLE_COP_AFTER_MS: Final = 60 * 60 * 1000
 COP_CHANGE_THRESHOLD: Final = 0.3
 EXTERNAL_TTL_MS: Final = 60 * 60 * 1000  # DeviceConstants.EXTERNAL_DATA_TTL_MS

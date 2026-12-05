@@ -58,6 +58,13 @@ Water heaters (0.9.0): the status lists every other loaded entry of this integra
 profile is a water heater without space heating (Fjord) as ``water_heaters``, read only (the
 hub never writes to them). Their coordinators and smart managers push status updates; the
 subscriptions follow those entries being loaded and unloaded (``SIGNAL_CONFIG_ENTRY_CHANGED``).
+
+0.9.1: area rooms only take climate entities that look like radiator valves
+(:func:`..core.hub.areas.looks_like_trv`). A TRV whose writes fail backs off (1, 2, 4, ...
+up to 30 minutes, :class:`..core.hub.trv.TrvBackoff`; reset on success or when it reports a new
+HVAC mode / setpoint) with warning ``trv_not_responding``; only the first failure is logged as
+a warning. Warning ``heating_curve_active`` while adaptive control applies its setpoint but the
+heat pump's own heating curve (DPS 13) is on and overrides it.
 """
 
 from __future__ import annotations
@@ -73,6 +80,7 @@ from uuid import uuid4
 
 from homeassistant.components.climate import (
     ATTR_HVAC_MODE,
+    ATTR_HVAC_MODES,
     DOMAIN as CLIMATE_DOMAIN,
     SERVICE_SET_HVAC_MODE,
     SERVICE_SET_TEMPERATURE,
@@ -143,10 +151,14 @@ from ..core.hub.price import classify_hours, level_at
 from ..core.hub.room import RoomState, WindowState, evaluate_room, room_temperature
 from ..core.hub.schedule import next_change, scheduled_mode
 from ..core.hub.trv import (
+    VALVE_ATTRIBUTES,
+    TrvBackoff,
     TrvCommand,
     TrvInfo,
+    backoff_delay_ms,
     parse_pct,
     plan_trv,
+    trv_reported_change,
     valve_entity_rank,
     valve_from_attributes,
 )
@@ -357,6 +369,7 @@ class HubManager:
         self._room_status: list[dict[str, Any]] = []
         self._trv_writes: dict[str, float] = {}
         self._trv_commands: dict[str, TrvCommand] = {}
+        self._trv_backoff = TrvBackoff()  # failing TRV writes back off (1 .. 30 min)
         self._wait_reason: str | None = None
         self.price_level: str | None = None
         self._store = HubStore(hass, HUB_STORE_VERSION, hub_store_key(entry.entry_id))
@@ -611,7 +624,18 @@ class HubManager:
             )
 
     @callback
-    def _on_state_change(self, _event: Event[EventStateChangedData]) -> None:
+    def _on_state_change(self, event: Event[EventStateChangedData]) -> None:
+        entity_id = event.data["entity_id"]
+        if self._trv_backoff.failing(entity_id):
+            old, new = event.data["old_state"], event.data["new_state"]
+            if trv_reported_change(
+                old.state if old is not None else None,
+                old.attributes if old is not None else {},
+                new.state if new is not None else None,
+                new.attributes if new is not None else {},
+            ):
+                # the TRV responds again: write it at the next evaluation
+                self._trv_backoff.reset(entity_id)
         self._schedule_evaluate(EVALUATE_DELAY)
 
     @callback
@@ -821,6 +845,8 @@ class HubManager:
         statuses: list[dict[str, Any]] = []
         writes: list[tuple[str, TrvCommand]] = []
         due: list[float] = []
+        valve_rooms = 0  # heated rooms with TRVs under valve-led flow control
+        no_valve_rooms: list[str] = []
         holiday_temp = self._evaluate_house(now_dt, now, due)
         house_away = not self.house_home
         outdoor = self._outdoor_temperature(now)
@@ -925,7 +951,18 @@ class HubManager:
                     warnings.append(
                         {"key": "trv_unavailable", "room_id": room.id, "entity_id": trv.entity_id}
                     )
-                if self.config.enabled:
+                if self._trv_backoff.failing(trv.entity_id):
+                    warnings.append(
+                        {
+                            "key": "trv_not_responding",
+                            "room_id": room.id,
+                            "entity_id": trv.entity_id,
+                        }
+                    )
+                blocked = self._trv_backoff.blocked_until(trv.entity_id, now)
+                if self.config.enabled and blocked is not None:
+                    due.append(blocked)  # write again when the back-off ends
+                elif self.config.enabled:
                     plan = plan_trv(
                         trv,
                         state.target,
@@ -947,11 +984,17 @@ class HubManager:
                 and settings.flow_control == "valve_led"
                 and trvs
                 and state.heated
-                and not known
             ):
-                warnings.append({"key": "no_valve", "room_id": room.id})
+                valve_rooms += 1
+                if not known:
+                    no_valve_rooms.append(room.id)
             statuses.append(self._room_status_dict(room, rt, state, trv_status))
 
+        # one house warning when no valve reports its position at all (TRV model limitation)
+        if no_valve_rooms and len(no_valve_rooms) == valve_rooms:
+            warnings.append({"key": "no_valve_any"})
+        else:
+            warnings.extend({"key": "no_valve", "room_id": room_id} for room_id in no_valve_rooms)
         self.room_states = states
         self._room_status = statuses
         if self.config.enabled and not self.config.rooms:
@@ -963,6 +1006,9 @@ class HubManager:
         self._push_smart_input()
         if self.flow_active and self.smart is not None and not self.smart.applies_setpoint:
             warnings.append({"key": "adaptive_control_off"})
+        if self.smart is not None and (curve := self.smart.heating_curve_conflict) is not None:
+            # the heat pump's own curve overrides the setpoint adaptive control writes
+            warnings.append({"key": "heating_curve_active", "curve": curve})
         self.warnings = warnings
         if writes:
             self.entry.async_create_task(
@@ -1077,7 +1123,29 @@ class HubManager:
                         blocking=True,
                     )
         except Exception as err:  # noqa: BLE001 - one failing TRV must not stop the others
-            _LOGGER.warning("Heating hub: writing %s failed: %s", entity_id, err)
+            failures = self._trv_backoff.failed(entity_id, _now_ms())
+            delay_min = backoff_delay_ms(failures) / 60_000
+            if failures == 1:
+                _LOGGER.warning(
+                    "Heating hub: writing %s failed: %s (retrying in %.0f min, then less often)",
+                    entity_id,
+                    err,
+                    delay_min,
+                )
+            else:
+                _LOGGER.debug(
+                    "Heating hub: writing %s failed again (%d times): %s; next try in %.0f min",
+                    entity_id,
+                    failures,
+                    err,
+                    delay_min,
+                )
+            # re-evaluate: shows the warning and schedules the retry at the end of the back-off
+            self._schedule_evaluate(EVALUATE_DELAY)
+            return
+        if self._trv_backoff.reset(entity_id):
+            _LOGGER.info("Heating hub: %s responds again", entity_id)
+            self._schedule_evaluate(EVALUATE_DELAY)
 
     def _heat_pump_mode(self) -> tuple[bool, str | None, bool] | None:
         """(space heating runs, space component, hot water part) or None when unknown."""
@@ -1739,6 +1807,9 @@ class HubManager:
                 or entry.original_device_class
             )
             conflict = False
+            valve_hint = False
+            names: tuple[str, ...] = ()
+            hvac_modes: tuple[str, ...] = ()
             if entry.domain == CLIMATE_DOMAIN and entry.platform not in CONFLICT_PLATFORMS:
                 if conflict_text is None:
                     conflict_text = _conflict_config_text(self.hass)
@@ -1746,6 +1817,25 @@ class HubManager:
                     re.search(re.escape(entry.entity_id) + r"(?![a-z0-9_])", conflict_text)
                     is not None
                 )
+                attributes = state.attributes if state is not None else {}
+                valve_hint = any(name in attributes for name in VALVE_ATTRIBUTES) or (
+                    find_valve_entity(self.hass, entry.entity_id) is not None
+                )
+                device = devices.async_get(entry.device_id) if entry.device_id else None
+                names = tuple(
+                    text
+                    for text in (
+                        entry.name,
+                        entry.original_name,
+                        device.model if isinstance(device, dr.DeviceEntry) else None,
+                        device.name if device is not None else None,
+                        device.name_by_user if device is not None else None,
+                    )
+                    if isinstance(text, str) and text
+                )
+                modes = attributes.get(ATTR_HVAC_MODES)
+                if isinstance(modes, (list, tuple)):
+                    hvac_modes = tuple(str(mode) for mode in modes)
             result.append(
                 AreaEntity(
                     entity_id=entry.entity_id,
@@ -1756,6 +1846,9 @@ class HubManager:
                     disabled=entry.disabled_by is not None,
                     own=entry.platform == DOMAIN or entry.device_id in own_devices,
                     conflict=conflict,
+                    valve_hint=valve_hint,
+                    names=names,
+                    hvac_modes=hvac_modes,
                 )
             )
         return result

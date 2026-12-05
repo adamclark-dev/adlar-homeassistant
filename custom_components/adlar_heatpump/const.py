@@ -58,6 +58,7 @@ ISSUE_ELECTRIC_ONLY: Final = "electric_only_heating"
 ISSUE_COMPRESSOR_PROTECTION: Final = "compressor_protection"
 ISSUE_DEVICE_FAULT: Final = "device_fault"
 ISSUE_DEVICE_UNREACHABLE: Final = "device_unreachable"
+ISSUE_HEATING_CURVE: Final = "heating_curve_overrides_setpoint"
 
 # Bus event of the integration (type = Homey trigger id, e.g. "fault_detected")
 EVENT_ADLAR: Final = "adlar_heatpump_event"

@@ -12,18 +12,23 @@
   ``off`` mode.
 * Valve %: from the TRV's attributes (``pi_heating_demand``, ``valve_position``, ``position``)
   or a same-device sensor / number ranked by its name (:func:`valve_entity_rank`).
+* Failing writes back off (0.9.1, :class:`TrvBackoff`): after the n-th consecutive failure
+  a TRV is not written for 1, 2, 4, ... minutes, at most 30; reset on a successful write or
+  when the TRV reports a change (see :func:`trv_reported_change`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from typing import Any, Final
 
 from ..util.jscompat import js_round, js_round_to
 
 TRV_MIN_WRITE_INTERVAL_MS: Final = 60_000
+BACKOFF_BASE_MS: Final = 60_000
+BACKOFF_MAX_MS: Final = 30 * 60_000
 TRV_WRITE_THRESHOLD: Final = 0.5
 MAX_COMPENSATION: Final = 5.0
 DEFAULT_STEP: Final = 0.5
@@ -207,3 +212,55 @@ def _plan_trv(
     if last_write_ms is not None and now_ms - last_write_ms < TRV_MIN_WRITE_INTERVAL_MS:
         return TrvPlan(retry_at_ms=last_write_ms + TRV_MIN_WRITE_INTERVAL_MS, setpoint=setpoint)
     return TrvPlan(TrvCommand(temperature=setpoint), setpoint=setpoint)
+
+
+def backoff_delay_ms(failures: int) -> float:
+    """Wait after ``failures`` consecutive failed writes: 1, 2, 4, ... minutes, at most 30."""
+    if failures <= 0:
+        return 0.0
+    return float(min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** min(failures - 1, 16)))
+
+
+@dataclass(slots=True)
+class TrvBackoff:
+    """Consecutive write failures per TRV and when it may be written again (epoch ms)."""
+
+    failures: dict[str, int] = field(default_factory=dict)
+    until_ms: dict[str, float] = field(default_factory=dict)
+
+    def blocked_until(self, entity_id: str, now_ms: float) -> float | None:
+        """End of the back-off of a TRV, or None when it may be written now."""
+        until = self.until_ms.get(entity_id)
+        return until if until is not None and until > now_ms else None
+
+    def failed(self, entity_id: str, now_ms: float) -> int:
+        """Record a failed write; returns the number of consecutive failures."""
+        count = self.failures.get(entity_id, 0) + 1
+        self.failures[entity_id] = count
+        self.until_ms[entity_id] = now_ms + backoff_delay_ms(count)
+        return count
+
+    def reset(self, entity_id: str) -> bool:
+        """Forget the failures of a TRV (write succeeded / it reported); True if it had any."""
+        self.until_ms.pop(entity_id, None)
+        return self.failures.pop(entity_id, None) is not None
+
+    def failing(self, entity_id: str) -> bool:
+        """Whether the last write(s) to this TRV failed."""
+        return entity_id in self.failures
+
+
+def trv_reported_change(
+    old_state: str | None,
+    old_attributes: Mapping[str, Any],
+    new_state: str | None,
+    new_attributes: Mapping[str, Any],
+) -> bool:
+    """Whether a TRV state change shows it responds: HVAC mode or setpoint changed.
+
+    Temperature / valve reports alone do not count: a sleepy TRV keeps reporting its
+    temperature while it misses every write.
+    """
+    if old_state != new_state:
+        return True
+    return old_attributes.get("temperature") != new_attributes.get("temperature")

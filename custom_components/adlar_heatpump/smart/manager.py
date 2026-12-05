@@ -7,7 +7,7 @@ flow-card-manager-service (performance report schedule)}.ts.
 
 The manager owns the core objects, two ``Store``s (``adlar_heatpump.<entry_id>.smart`` for the
 state, ``adlar_heatpump.<entry_id>.history`` for the large rolling COP + SCOP history, saved
-less often), the
+less often; SCOP gets one energy-weighted COP per clock hour, :mod:`..core.cop.hourly_cop`), the
 timers (same periods as the TS services) and the source-entity binding. It publishes the values
 of the smart entities in :attr:`SmartManager.values` (keyed by HA entity key) and fires every
 core event on the bus as ``adlar_heatpump_event`` with ``type`` = the Homey trigger id.
@@ -50,7 +50,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_time_change,
@@ -59,7 +59,7 @@ from homeassistant.helpers.event import (
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from ..const import DOMAIN
+from ..const import DOMAIN, ISSUE_HEATING_CURVE
 from ..core.adaptive.adaptive_cycle import (
     AdaptiveController,
     BuildingInputs,
@@ -82,6 +82,7 @@ from ..core.building.sampler import (
 )
 from ..core.cop.cop_calculator import COPCalculationConfig, COPDataSources, COPResult, calculate_cop
 from ..core.cop.diagnostics import COPDiagnostic, describe_cop
+from ..core.cop.hourly_cop import HourlyCopAccumulator, migrate_history
 from ..core.cop.rolling_cop import COPDataPoint, RollingCOPCalculator
 from ..core.cop.scop import SCOPCalculator
 from ..core.energy.defrost_counter import Defrost24hCounter
@@ -120,6 +121,7 @@ from .const import (
     GROUP_PRICE,
     GROUP_REPORT,
     HISTORY_SAVE_DELAY,
+    HISTORY_STORE_VERSION,
     IDLE_COP_AFTER_MS,
     IDLE_COP_INTERVAL,
     INDOOR_MAX,
@@ -132,7 +134,6 @@ from .const import (
     ROLLING_COP_UPDATE_MS,
     SAVE_DELAY,
     SCOP_INTERVAL,
-    SCOP_SAMPLE_MS,
     SOURCE_FLOW,
     SOURCE_INDOOR,
     SOURCE_OUTDOOR,
@@ -211,6 +212,15 @@ def _num(value: Any) -> float | None:
     return float(value) if math.isfinite(value) else None
 
 
+class HistoryStore(Store[dict[str, Any]]):
+    """COP history Store with the v1 -> v2 (0.9.1) migration (SCOP history dropped)."""
+
+    async def _async_migrate_func(
+        self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
+    ) -> dict[str, Any]:
+        return migrate_history(old_major_version, old_data)
+
+
 class CompressorRuntime:
     """Compressor running minutes in the last 30 minutes (device.ts getCompressorRuntime)."""
 
@@ -271,8 +281,8 @@ class SmartManager:
         self._store: Store[dict[str, Any]] = Store(
             hass, STORE_VERSION, smart_store_key(entry.entry_id)
         )
-        self._history_store: Store[dict[str, Any]] = Store(
-            hass, STORE_VERSION, history_store_key(entry.entry_id)
+        self._history_store: Store[dict[str, Any]] = HistoryStore(
+            hass, HISTORY_STORE_VERSION, history_store_key(entry.entry_id)
         )
         self._listeners: list[CALLBACK_TYPE] = []
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -287,7 +297,8 @@ class SmartManager:
         self._last_cop_point_time = 0.0
         self._last_rolling_update = 0.0
         self._last_rolling_sample = 0.0  # last non-idle rolling COP point (5-min sampling)
-        self._last_scop_sample = 0.0  # last SCOP measurement (hourly sampling)
+        self._scop_hour = HourlyCopAccumulator()  # energy-weighted COP of the current hour
+        self._heating_curve_issue: str | None = None  # curve of the raised repair issue
         self._runtime = CompressorRuntime()
         self._pending_cycle: CALLBACK_TYPE | None = None
         self._stop_unsub: CALLBACK_TYPE | None = None
@@ -415,8 +426,52 @@ class SmartManager:
 
     @callback
     def _notify(self) -> None:
+        self._check_heating_curve()
         for update_callback in list(self._listeners):
             update_callback()
+
+    @property
+    def heating_curve_conflict(self) -> str | None:
+        """The active Aurora heating curve (e.g. ``H3``) while adaptive control writes the setpoint.
+
+        With a curve active (DPS 13 not ``off``) the heat pump overwrites a written setpoint
+        within seconds, so adaptive control and the curve fight. None = no conflict / unknown.
+        """
+        if not self.applies_setpoint:
+            return None
+        curve = self.coordinator.get_value("heating_curve")
+        if not isinstance(curve, str) or curve == "off":
+            return None
+        return curve.upper()
+
+    @callback
+    def _check_heating_curve(self) -> None:
+        """Raise / remove the ``heating_curve_overrides_setpoint`` repair issue."""
+        curve = self.heating_curve_conflict if self._started else None
+        if curve == self._heating_curve_issue:
+            return
+        self._heating_curve_issue = curve
+        issue_id = f"{ISSUE_HEATING_CURVE}_{self.entry.entry_id}"
+        if curve is None:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            return
+        _LOGGER.warning(
+            "Heating curve %s of %s is active: the heat pump overrides the setpoint written by "
+            "adaptive control. Set the heating curve to Off",
+            curve,
+            self.entry.title,
+        )
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            is_persistent=False,
+            config_entry_id=self.entry.entry_id,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_HEATING_CURVE,
+            translation_placeholders={"name": self.entry.title, "curve": curve},
+        )
 
     @property
     def device_registry_id(self) -> str | None:
@@ -482,7 +537,7 @@ class SmartManager:
             "rolling_cop": self.rolling.export_data(),
             "scop": self.scop.export_data(),
             "last_rolling_sample": self._last_rolling_sample,
-            "last_scop_sample": self._last_scop_sample,
+            "scop_hour": self._scop_hour.to_dict(),
         }
 
     @callback
@@ -499,7 +554,7 @@ class SmartManager:
         if isinstance(scop := data.get("scop"), Mapping):
             self.scop.import_data(scop)
         self._last_rolling_sample = _num(data.get("last_rolling_sample")) or 0
-        self._last_scop_sample = _num(data.get("last_scop_sample")) or 0
+        self._scop_hour = HourlyCopAccumulator.from_dict(data.get("scop_hour"))
 
     def _restore(self, data: Mapping[str, Any], now_ms: float) -> None:
         self.tracker.load_dict(data.get("energy"))
@@ -635,6 +690,7 @@ class SmartManager:
         while self._unsubs:
             self._unsubs.pop()()
         self.tracker.stop()
+        self._check_heating_curve()  # not started any more: removes the repair issue
         await self._store.async_save(self._data_to_save())
         await self._history_store.async_save(self._history_to_save())
 
@@ -1151,6 +1207,8 @@ class SmartManager:
     @callback
     def _cop_tick(self, _now: datetime | None = None) -> None:
         now_ms = _now_ms()
+        if self._scop_hour.hour_start is not None:
+            self._flush_scop(now_ms)
         data = self._cop_sources(now_ms)
         s = self.settings
         config = COPCalculationConfig(
@@ -1234,23 +1292,32 @@ class SmartManager:
         return 0.5
 
     def _add_scop(self, result: COPResult, data: COPDataSources, now_ms: float) -> None:
-        # The COP runs every 30 s but SCOP counts each measurement as one hour of operation
-        # (the TS fed every COP result, inflating the hours and the stored history).
-        if self._last_scop_sample and now_ms - self._last_scop_sample < SCOP_SAMPLE_MS:
-            return
-        self._last_scop_sample = now_ms
-        self._schedule_history_save()
-        self.scop.add_cop_measurement(
-            {
-                "cop": result.cop,
-                "method": _SCOP_METHOD.get(result.method, result.method),
-                "timestamp": now_ms,
-                "ambientTemperature": data.ambient_temperature or 10,
-                "loadRatio": self._load_ratio(data),
-                "confidence": result.confidence,
-            },
+        """Accumulate the result into the energy-weighted COP of the current clock hour."""
+        power = (result.data_sources.get("electricalPower") or {}).get("value")
+        self._store_scop_hour(
+            self._scop_hour.add(
+                now_ms,
+                result.cop,
+                _num(power) if power is not None else data.electrical_power,
+                _SCOP_METHOD.get(result.method, result.method),
+                data.ambient_temperature if data.ambient_temperature is not None else 10,
+                self._load_ratio(data),
+                result.confidence,
+            ),
             now_ms,
         )
+
+    def _flush_scop(self, now_ms: float) -> None:
+        """Close the accumulated hour once it has ended (also without new COP results)."""
+        self._store_scop_hour(self._scop_hour.flush(now_ms), now_ms)
+
+    def _store_scop_hour(self, measurement: dict[str, Any] | None, now_ms: float) -> None:
+        # the open hour is saved with the next history save / on stop (losing it is acceptable;
+        # a delayed save per COP result would keep postponing the write)
+        if measurement is None:
+            return
+        self.scop.add_cop_measurement(measurement, now_ms)
+        self._schedule_history_save()
         self._publish_scop()
 
     def _add_rolling(self, result: COPResult, data: COPDataSources, now_ms: float) -> None:

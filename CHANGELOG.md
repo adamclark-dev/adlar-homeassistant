@@ -4,6 +4,42 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.1] - 2026-12-04
+
+### Changed
+
+- Heating hub: when none of the radiator valves reports its position, the panel shows one
+  warning ("Your TRVs don't report valve position, so demand is based on room temperatures")
+  instead of one per room. Rooms are still listed separately when only some valves report it.
+- Heating hub: rooms created from areas only take climate entities that look like **radiator
+  valves**: they report a valve opening, their device model or name says TRV / radiator /
+  valve, or they come from a Zigbee / Z-Wave / Homematic bridge (ZHA, Zigbee2MQTT, Z-Wave JS,
+  deCONZ, Homematic, FRITZ!). Wall thermostats such as Nest, ecobee or Honeywell, and climate
+  entities that can cool, are no longer added. At the next sync a wrongly added thermostat is
+  removed from its room (a room left without TRVs is removed). Hand-picked TRVs are unaffected.
+- Heating hub: a radiator valve whose setpoint writes fail is retried after 1, 2, 4 … up to
+  30 minutes instead of every minute; it is retried right away when it reports a new mode or
+  setpoint. Only the first failure is logged as a warning, and the panel shows *A radiator
+  valve does not respond* (`trv_not_responding`) until a write succeeds.
+
+### Added
+
+- Repair issue **Heating curve overrides adaptive control** while adaptive control applies its
+  setpoint and the heat pump's own heating curve (H1–H8 / L1–L8) is active: the heat pump then
+  overwrites the setpoint within seconds. It tells you to set *Heating curve* to *Off* and, for
+  weather compensation, to use the *Positional* mode with *Copy once into the app curve*. The
+  Heating panel shows the same warning (`heating_curve_active`).
+
+### Fixed
+
+- **SCOP** no longer samples one instantaneous COP per hour. COP values only arrive while the
+  compressor runs, so with a cycling compressor almost every sample was taken in the first
+  minute after a start, when the COP is still low (SCOP far too low). Each clock hour is now
+  one energy-weighted value (heat ÷ electricity of all COP results of that hour); hours with
+  less than 0.05 kWh (or, without a power measurement, less than 10 minutes of running) are
+  skipped. The SCOP history collected so far is cleared once on upgrade; the rolling COP is
+  kept.
+
 ## [0.9.0] - 2026-12-04
 
 ### Added

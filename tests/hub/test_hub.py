@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import patch
 
 from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, STATE_OFF, STATE_ON
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
+import pytest
 from pytest_homeassistant.common import MockConfigEntry, async_mock_service
 
 from custom_components.adlar_heatpump.const import DOMAIN
@@ -22,7 +25,7 @@ from custom_components.adlar_heatpump.hub.const import (
 from custom_components.adlar_heatpump.hub.manager import HubManager
 from custom_components.adlar_heatpump.smart.manager import HubInput, SmartManager
 
-from ..conftest import DEVICE_ID, FakeTuya, make_entry, setup_entry
+from ..conftest import DEVICE_ID, FakeTuya, make_entry, setup_entry, wait_for
 
 TRV = "climate.living_trv"
 SENSOR = "sensor.living_temperature"
@@ -533,3 +536,119 @@ async def test_disabling_the_hub_restores_heating_after_min_off(
     await hub.async_evaluate()
     assert aurora_fake.writes[-1] == ("2", "heating_and_hot_water")
     assert not hub.flow.heat_off_by_hub
+
+
+async def test_no_valve_warning_is_one_house_warning_when_no_trv_reports(
+    hass: HomeAssistant, aurora_fake: FakeTuya
+) -> None:
+    """No TRV reports a valve position -> one house warning; some do -> per-room warnings."""
+    _trv(hass)
+    _sensor(hass, 20.0)
+    bedroom_trv = "climate.bedroom_trv"
+    hass.states.async_set(bedroom_trv, "heat", {"hvac_modes": ["off", "heat"], "temperature": 20})
+    entry = make_entry("aurora")
+    await setup_entry(hass, entry)
+    async_mock_service(hass, "climate", "set_temperature")
+    hub = _hub(entry)
+    await _room(hub)
+    bedroom = await hub.async_save_room({"name": "Bedroom", "trvs": [bedroom_trv]})
+
+    warnings = hub.status()["warnings"]
+    assert {"key": "no_valve_any"} in warnings
+    assert not [w for w in warnings if w["key"] == "no_valve"]
+
+    _trv(hass, pi_heating_demand=40)
+    await hub.async_evaluate()
+    warnings = hub.status()["warnings"]
+    assert {"key": "no_valve_any"} not in warnings
+    assert [w for w in warnings if w["key"] == "no_valve"] == [
+        {"key": "no_valve", "room_id": bedroom.id}
+    ]
+
+
+async def test_failing_trv_writes_back_off(
+    hass: HomeAssistant, aurora_fake: FakeTuya, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A TRV that does not respond is retried after 1, 2, 4 ... min, warned about once."""
+    _trv(hass, current=22.0, setpoint=18.0)
+    _sensor(hass, 20.0)
+    entry = make_entry("aurora")
+    await setup_entry(hass, entry)
+    attempts: list[ServiceCall] = []
+
+    async def _fail(call: ServiceCall) -> None:
+        attempts.append(call)
+        raise HomeAssistantError("device did not respond")
+
+    hass.services.async_register("climate", "set_temperature", _fail)
+    hub = _hub(entry)
+    caplog.set_level(logging.DEBUG, logger="custom_components.adlar_heatpump.hub.manager")
+    room_id = await _room(hub, comfort_temp=21)
+    await hass.async_block_till_done()
+    assert len(attempts) == 1
+    backoff = hub._trv_backoff
+    assert backoff.failing(TRV)
+    until = backoff.until_ms[TRV]
+
+    await hub.async_evaluate()
+    await hass.async_block_till_done()
+    warning = {"key": "trv_not_responding", "room_id": room_id, "entity_id": TRV}
+    assert warning in hub.status()["warnings"]
+    # within the back-off nothing is written (the 60 s rate limit is skipped here)
+    hub._trv_writes.clear()
+    await hub.async_evaluate()
+    await hass.async_block_till_done()
+    assert len(attempts) == 1
+
+    # back-off over -> retried; the second failure doubles the wait and logs at debug
+    backoff.until_ms[TRV] = 0
+    hub._trv_writes.clear()
+    await hub.async_evaluate()
+    await hass.async_block_till_done()
+    assert len(attempts) == 2
+    assert backoff.failures[TRV] == 2
+    assert backoff.until_ms[TRV] - until >= 60_000
+    failed_logs = [r for r in caplog.records if "writing climate.living_trv failed" in r.message]
+    assert [r.levelno for r in failed_logs] == [logging.WARNING, logging.DEBUG]
+
+    # a temperature report alone does not reset the back-off, a new setpoint does
+    _trv(hass, current=21.5, setpoint=18.0)
+    await hass.async_block_till_done()
+    assert backoff.failing(TRV)
+    _trv(hass, current=21.5, setpoint=19.0)
+    await hass.async_block_till_done()
+    assert not backoff.failing(TRV)
+
+    # writes succeed again -> no warning
+    hass.services.async_remove("climate", "set_temperature")
+    calls = async_mock_service(hass, "climate", "set_temperature")
+    hub._trv_writes.clear()
+    await hub.async_evaluate()
+    await hass.async_block_till_done()
+    assert calls
+    assert warning not in hub.status()["warnings"]
+
+
+async def test_heating_curve_warning(hass: HomeAssistant, aurora_fake: FakeTuya) -> None:
+    """The panel warns while adaptive control applies its setpoint and a curve is active."""
+    _trv(hass)
+    _sensor(hass, 20.0)
+    entry = make_entry("aurora")
+    await setup_entry(hass, entry)
+    async_mock_service(hass, "climate", "set_temperature")
+    smart = entry.runtime_data.smart
+    assert isinstance(smart, SmartManager)
+    hub = _hub(entry)
+    await _room(hub)
+    warning = {"key": "heating_curve_active", "curve": "H5"}
+    assert warning not in hub.status()["warnings"]
+
+    await smart.async_set_adaptive_enabled(True)
+    smart.set_apply_setpoint(True)
+    await hub.async_evaluate()
+    assert warning in hub.status()["warnings"]
+
+    aurora_fake.push({13: "OFF"})
+    await wait_for(lambda: smart.heating_curve_conflict is None)
+    await hub.async_evaluate()
+    assert not [w for w in hub.status()["warnings"] if w["key"] == "heating_curve_active"]
