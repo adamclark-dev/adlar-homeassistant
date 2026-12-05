@@ -335,7 +335,7 @@ class Room:
 
 
 def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
-    """Migrate the hub Store data to the current version (5).
+    """Migrate the hub Store data to the current version (6).
 
     v1 -> v2 (0.7.0): rooms keep their manual mode and get an empty schedule and
     ``use_presence``; the house gets a disabled holiday; room runtime has no overrides.
@@ -345,6 +345,7 @@ def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
     ``auto_created: false``); ``auto_rooms`` and ``excluded_areas`` take their defaults.
     v4 -> v5 (0.10.0): rooms get ``trv_external_sensor: auto``; the compressor cycles and the
     cycle guard start empty (new settings take their defaults).
+    v5 -> v6 (0.11.0): the TRV write back-off is persisted; it starts empty (no outage).
     """
     result: dict[str, Any] = dict(data) if isinstance(data, Mapping) else {}
     if old_version < 2:
@@ -390,6 +391,8 @@ def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
                 rooms.append(room)
         config["rooms"] = rooms
         result["config"] = config
+    if old_version < 6:
+        result.setdefault("trv_backoff", {})
     return result
 
 

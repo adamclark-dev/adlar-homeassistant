@@ -21,13 +21,19 @@ STORE_VERSION: Final = 1
 # minor 2 (0.10.0): the adaptive state holds the self-tuning curve (``curve_autotune``)
 STORE_MINOR_VERSION: Final = 2
 # 2 (0.9.1): SCOP history dropped once (it was built from biased instantaneous samples)
-HISTORY_STORE_VERSION: Final = 2
+# 3 (0.11.0): energy ledger (hourly heat / electricity buckets, heat produced) added
+HISTORY_STORE_VERSION: Final = 3
 SAVE_DELAY: Final = 60  # seconds (debounced Store writes)
 HISTORY_SAVE_DELAY: Final = 600  # seconds (rolling COP + SCOP history Store)
 # daily statistics for the weekly report (0.10.0)
 STATS_STORE_VERSION: Final = 1
 STATS_SAVE_DELAY: Final = 600  # seconds
 STATS_INTERVAL: Final = timedelta(minutes=1)
+# energy ledger (0.11.0): integration step of heat and electricity
+LEDGER_INTERVAL: Final = timedelta(seconds=30)
+# the ledger sensors (COP windows, heat produced) are republished at most this often: their
+# attributes change on every tick while the compressor runs (state writes / recorder rows)
+LEDGER_PUBLISH_INTERVAL_MS: Final = 5 * 60_000
 
 
 def smart_store_key(entry_id: str) -> str:
@@ -122,6 +128,10 @@ VALUE_KINDS: Final = (
 CONF_SOURCE_SUFFIX: Final = "_entity"
 
 
+# option: power sensors (W / kW) added to the electricity of the system COP (0.11.0)
+SYSTEM_EXTRA_POWER: Final = "system_extra_power_entities"
+
+
 def source_option(kind: str) -> str:
     """Option key of the source entity for a value kind."""
     return f"{kind}{CONF_SOURCE_SUFFIX}"
@@ -141,8 +151,16 @@ GROUP_REPORT: Final = "report"
 GROUP_INDOOR: Final = "indoor"
 # hot water COP estimate per heating cycle (DHW profiles with interval energy, e.g. Fjord)
 GROUP_HOT_WATER_COP: Final = "hot_water_cop"
+# energy-based COP of the ledger (0.11.0): Aurora always, Fjord with the hot water estimate
+GROUP_LEDGER: Final = "ledger"
+# space heating / hot water split of the ledger COP (Aurora heating a hot water tank)
+GROUP_LEDGER_SPLIT: Final = "ledger_split"
+# lifetime heat produced (Aurora; the Fjord has hot_water_heat_delivered)
+GROUP_HEAT_PRODUCED: Final = "heat_produced"
+# house-level COP of every adlar heat pump (on the first Aurora entry only)
+GROUP_SYSTEM_COP: Final = "system_cop"
 
-OptionKind = Literal["bool", "number", "select", "entity", "text"]
+OptionKind = Literal["bool", "number", "select", "entity", "entities", "text"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -232,6 +250,14 @@ OPTION_DEFS: Final[tuple[OptionDef, ...]] = (
     _e(SOURCE_SOLAR_RADIATION, device_classes=("irradiance",)),
     # "event": Octopus Energy day-rates events (see smart/price_source.py)
     _e(SOURCE_PRICE, ("sensor", "input_number", "number", "event"), (), features=_ENERGY),
+    # extra electricity of the heating system for the system COP (0.11.0): pumps, backup heater
+    OptionDef(
+        key=SYSTEM_EXTRA_POWER,
+        section=SECTION_SOURCES,
+        kind="entities",
+        domains=("sensor",),
+        device_classes=("power",),
+    ),
     # ---- COP
     _b("cop_calculation_enabled", SECTION_COP, True),
     _s(

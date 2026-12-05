@@ -226,7 +226,7 @@ def test_week_comparison() -> None:
     assert back["period"]["partial"] is False
     assert back["recommendation"]["key"] == "short_cycling"
     assert "Kitchen" not in summary_text(report, "Aurora")
-    assert "SCOP 4" in summary_text(report, "Aurora")
+    assert "COP 4" in summary_text(report, "Aurora")
 
 
 def _metrics(**values: object) -> dict[str, object]:

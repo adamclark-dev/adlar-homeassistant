@@ -94,6 +94,14 @@ export interface ReportMetrics {
   median_run_min: number | null;
   defrost_min: number | null;
   mean_integral: number | null;
+  /** 0.11.0: "ledger" = scop / heat from the energy ledger, "daily_stats" = older estimate. */
+  cop_source?: "ledger" | "daily_stats";
+  space_heating_cop?: number | null;
+  hot_water_cop?: number | null;
+  standby_kwh?: number | null;
+  defrost_heat_kwh?: number | null;
+  /** COP of all heat pumps together (plus extra power sensors). */
+  system_cop?: number | null;
 }
 
 export interface ReportDayRow {
@@ -135,6 +143,45 @@ export interface WaterHeaterMetrics {
   heater_kwh: number | null;
   heater_share_pct: number | null;
   cost: number | null;
+  /** 0.11.0: Σheat ÷ Σelectricity of the water heater's energy ledger. */
+  ledger_cop?: number | null;
+}
+
+// ---- energy-based COP (0.11.0) ----
+
+export interface CopFigures {
+  heat_kwh: number | null;
+  electricity_kwh: number | null;
+  defrost_heat_kwh: number | null;
+  standby_kwh: number | null;
+  estimated_heat_kwh: number | null;
+  hours: number;
+  cop: number | null;
+  space_heating_cop: number | null;
+  hot_water_cop: number | null;
+  space_heating_heat_kwh: number | null;
+  hot_water_heat_kwh: number | null;
+  cooling_kwh: number | null;
+}
+
+export type CopWindow = "24h" | "7d" | "30d";
+
+export interface CopDay extends CopFigures {
+  /** Local date YYYY-MM-DD. */
+  date: string;
+}
+
+export interface CopResult {
+  /** Space heating / hot water figures apply (the heat pump heats a tank). */
+  split: boolean;
+  windows: Record<CopWindow, CopFigures>;
+  system: {
+    devices: string[];
+    extra_power: boolean;
+    not_included: string[];
+    windows: Record<CopWindow, CopFigures>;
+  };
+  days: CopDay[];
 }
 
 export interface WeeklyReport {
@@ -389,6 +436,12 @@ export interface HubWarning {
   room_id?: string;
   entity_id?: string;
   curve?: string;
+  /** trv_not_responding (0.11.0): ISO start of the outage. */
+  since?: string;
+  /** trv_not_responding (0.11.0): ISO time the TRV was last heard of. */
+  last_seen?: string;
+  /** "last_seen": the device's last-seen sensor; "last_report": the entity's last report. */
+  last_seen_kind?: "last_seen" | "last_report";
 }
 
 export interface HubStatus {

@@ -130,10 +130,13 @@ def test_migrate_history_drops_scop_keeps_rolling() -> None:
         "last_rolling_sample": 5.0,
         "last_scop_sample": 7.0,
     }
+    empty_ledger = {"buckets": [], "heat_produced_kwh": 0.0}  # v3 (0.11.0)
     assert migrate_history(1, old) == {
         "rolling_cop": {"dataPoints": [1, 2]},
         "last_rolling_sample": 5.0,
+        "ledger": empty_ledger,
     }
-    current = {"rolling_cop": {}, "scop": {"dailyData": []}}
-    assert migrate_history(2, current) == current
-    assert migrate_history(1, None) == {}
+    current = {"rolling_cop": {}, "scop": {"dailyData": []}, "ledger": {"buckets": []}}
+    assert migrate_history(3, current) == current
+    assert migrate_history(2, {"scop": {}}) == {"scop": {}, "ledger": empty_ledger}
+    assert migrate_history(1, None) == {"ledger": empty_ledger}

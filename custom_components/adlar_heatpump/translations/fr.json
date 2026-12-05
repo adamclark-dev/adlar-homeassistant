@@ -204,7 +204,8 @@
               "wind_speed_entity": "Vitesse du vent",
               "solar_power_entity": "Puissance des panneaux solaires (W)",
               "solar_radiation_entity": "Rayonnement solaire (W/m²)",
-              "electricity_price_entity": "Prix de l'électricité"
+              "electricity_price_entity": "Prix de l'électricité",
+              "system_extra_power_entities": "Puissance supplémentaire du système de chauffage (COP du système)"
             },
             "data_description": {
               "indoor_temperature_entity": "Capteur de température ambiante utilisé par le contrôle adaptatif et le modèle du bâtiment (remplace le flow « envoyer la température intérieure »).",
@@ -214,7 +215,8 @@
               "wind_speed_entity": "Vitesse du vent facultative pour la correction du vent ; les m/s et autres unités sont convertis en km/h.",
               "solar_power_entity": "Production photovoltaïque facultative, convertie en rayonnement solaire à l'aide de la taille des panneaux solaires.",
               "solar_radiation_entity": "Capteur de rayonnement global facultatif pour le modèle du bâtiment.",
-              "electricity_price_entity": "Capteur de prix day-ahead (Nord Pool, ENTSO-e, Octopus Energy, style Tibber ou attributs de liste de prix génériques) ; sinon, seul l'état est utilisé comme prix actuel. Pour Octopus Energy, sélectionnez le capteur du tarif d'électricité actuel : les tarifs d'aujourd'hui et de demain sont lus dans ses événements de tarifs journaliers."
+              "electricity_price_entity": "Capteur de prix day-ahead (Nord Pool, ENTSO-e, Octopus Energy, style Tibber ou attributs de liste de prix génériques) ; sinon, seul l'état est utilisé comme prix actuel. Pour Octopus Energy, sélectionnez le capteur du tarif d'électricité actuel : les tarifs d'aujourd'hui et de demain sont lus dans ses événements de tarifs journaliers.",
+              "system_extra_power_entities": "Capteurs de puissance optionnels (W ou kW) d'autres parties du système de chauffage, par ex. des circulateurs ou une résistance électrique d'appoint. Leur électricité est ajoutée au COP du système (toutes les pompes à chaleur Adlar ensemble), affiché uniquement sur la première pompe à chaleur Aurora."
             }
           },
           "cop": {
@@ -1077,6 +1079,33 @@
       },
       "scop_quality": {
         "name": "Qualité des données SCOP"
+      },
+      "cop_24h": {
+        "name": "COP (24 heures)"
+      },
+      "cop_7d": {
+        "name": "COP (7 jours)"
+      },
+      "cop_30d": {
+        "name": "COP (30 jours)"
+      },
+      "space_heating_cop_7d": {
+        "name": "COP chauffage (7 jours)"
+      },
+      "dhw_cop_7d": {
+        "name": "COP eau chaude (7 jours, pompe à chaleur)"
+      },
+      "system_cop_24h": {
+        "name": "COP du système (24 heures)"
+      },
+      "system_cop_7d": {
+        "name": "COP du système (7 jours)"
+      },
+      "system_cop_30d": {
+        "name": "COP du système (30 jours)"
+      },
+      "heat_produced": {
+        "name": "Chaleur produite"
       },
       "building_thermal_mass": {
         "name": "Masse thermique"

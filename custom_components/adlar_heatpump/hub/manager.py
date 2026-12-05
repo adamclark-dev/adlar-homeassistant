@@ -82,6 +82,14 @@ heating off at the end of a run after three short runs while every room is comfo
 the same heat on/off path (``min_run`` / ``min_off`` apply), until a room is more than 0.3 °C
 below its target, a room boosts / pre-heats or ``cycle_guard_max_off_min`` passed (flow reason
 ``cycle_guard``). Store v5.
+
+0.11.0: the TRV back-off (failures, back-off end, start of the outage) is persisted (Store v6):
+after a restart during an outage the next failure continues the count and is logged at debug
+level; only an outage that starts after a successful write logs the warning again. Warning
+``trv_not_responding`` carries ``since`` (start of the outage) and, when known, ``last_seen``
+with ``last_seen_kind``: ``last_seen`` from a *last seen* timestamp sensor of the TRV's device
+(Zigbee2MQTT ``sensor.*_last_seen``), else ``last_report``, the TRV climate entity's
+``last_reported`` (ZHA keeps its last-seen time in its gateway, which has no public API).
 """
 
 from __future__ import annotations
@@ -237,6 +245,35 @@ def _now_ms() -> float:
     return dt_util.utcnow().timestamp() * 1000
 
 
+def trv_last_seen(hass: HomeAssistant, entity_id: str) -> tuple[str | None, str | None]:
+    """(ISO time, kind) a TRV was last heard of; kind ``last_seen`` or ``last_report``.
+
+    A timestamp sensor named *last seen* on the TRV's device (Zigbee2MQTT) is the radio's own
+    last contact; otherwise the climate entity's ``last_reported`` (its state was last written
+    by its integration, also when unchanged) is the best public signal.
+    """
+    registry = er.async_get(hass)
+    entry = registry.async_get(entity_id)
+    if entry is not None and entry.device_id is not None:
+        for other in er.async_entries_for_device(registry, entry.device_id):
+            if other.domain != "sensor" or other.disabled_by is not None:
+                continue
+            if not (
+                other.entity_id.endswith("_last_seen")
+                or other.translation_key == "last_seen"
+                or (other.original_name or "").lower() == "last seen"
+            ):
+                continue
+            state = hass.states.get(other.entity_id)
+            parsed = dt_util.parse_datetime(state.state) if state is not None else None
+            if parsed is not None:
+                return dt_util.as_utc(parsed).isoformat(), "last_seen"
+    state = hass.states.get(entity_id)
+    if state is None:
+        return None, None
+    return state.last_reported.isoformat(), "last_report"
+
+
 def iso_from_ms(value: float | None) -> str | None:
     """ISO 8601 UTC timestamp (status payloads), None for None / 0."""
     if not value:
@@ -278,7 +315,7 @@ def _float(value: Any) -> float | None:
 
 
 class HubStore(Store[dict[str, Any]]):
-    """Hub Store with the v1 -> v2 (0.7.0), v2 -> v3 (0.8.0) and v3 -> v4 (0.9.0) migrations."""
+    """Hub Store with the migrations of :func:`..core.hub.model.migrate_stored` (v1 -> v6)."""
 
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
@@ -573,6 +610,7 @@ class HubManager:
             "external_managed": sorted(
                 entity_id for entity_id, ext in self._external.items() if ext.managed
             ),
+            "trv_backoff": self._trv_backoff.to_dict(),
         }
 
     @callback
@@ -584,6 +622,7 @@ class HubManager:
         self.flow = FlowState.from_dict(data.get("flow"))
         self.cycles = CompressorCycles.from_dict(data.get("cycles"))
         self.guard = CycleGuard.from_dict(data.get("cycle_guard"))
+        self._trv_backoff = TrvBackoff.from_dict(data.get("trv_backoff"))
         managed = data.get("external_managed")
         if isinstance(managed, list):
             for entity_id in managed:
@@ -716,6 +755,7 @@ class HubManager:
             ):
                 # the TRV responds again: write it at the next evaluation
                 self._trv_backoff.reset(entity_id)
+                self._schedule_save()
         self._schedule_evaluate(EVALUATE_DELAY)
 
     @callback
@@ -1052,13 +1092,7 @@ class HubManager:
                         {"key": "trv_unavailable", "room_id": room.id, "entity_id": trv.entity_id}
                     )
                 if self._trv_backoff.failing(trv.entity_id):
-                    warnings.append(
-                        {
-                            "key": "trv_not_responding",
-                            "room_id": room.id,
-                            "entity_id": trv.entity_id,
-                        }
-                    )
+                    warnings.append(self._not_responding(room.id, trv.entity_id))
                 blocked = self._trv_backoff.blocked_until(trv.entity_id, now)
                 if self.config.enabled and blocked is not None:
                     due.append(blocked)  # write again when the back-off ends
@@ -1292,10 +1326,23 @@ class HubManager:
                 )
             # re-evaluate: shows the warning and schedules the retry at the end of the back-off
             self._schedule_evaluate(EVALUATE_DELAY)
+            self._schedule_save()
             return
         if self._trv_backoff.reset(entity_id):
             _LOGGER.info("Heating hub: %s responds again", entity_id)
             self._schedule_evaluate(EVALUATE_DELAY)
+            self._schedule_save()
+
+    def _not_responding(self, room_id: str, entity_id: str) -> dict[str, str]:
+        """Warning ``trv_not_responding`` with the outage start and the last contact."""
+        warning = {"key": "trv_not_responding", "room_id": room_id, "entity_id": entity_id}
+        if since := iso_from_ms(self._trv_backoff.failing_since(entity_id)):
+            warning["since"] = since
+        last_seen, kind = trv_last_seen(self.hass, entity_id)
+        if last_seen is not None and kind is not None:
+            warning["last_seen"] = last_seen
+            warning["last_seen_kind"] = kind
+        return warning
 
     # ---- TRV external sensor
 
@@ -1434,6 +1481,7 @@ class HubManager:
                 err,
             )
             self._schedule_evaluate(EVALUATE_DELAY)
+            self._schedule_save()
             return False
         self._trv_backoff.reset(entities.value)
         if (status := self._external_status.get(trv_entity_id)) is not None:
@@ -1493,14 +1541,10 @@ class HubManager:
     # ---- compressor cycles
 
     def _compressor_running(self) -> bool | None:
-        """Compressor running (DPS 27), else compressor frequency > 0; None when unknown."""
+        """Compressor frequency > 0, else DPS 27 (see the coordinator); None when unknown."""
         if not self.coordinator.connected:
             return None
-        running = self.coordinator.get_value("compressor")
-        if isinstance(running, bool):
-            return running
-        frequency = _float(self.coordinator.get_value("compressor_frequency"))
-        return frequency > 0 if frequency is not None else None
+        return self.coordinator.compressor_running()
 
     def _observe_compressor(self, now: float) -> str | None:
         change = self.cycles.observe(self._compressor_running(), now)
@@ -1836,7 +1880,7 @@ class HubManager:
             "available": self.coordinator.connected,
             "power": flag(get("power")),
             "mode": mode if isinstance(mode, str) else None,
-            "compressor_running": flag(get("compressor")),
+            "compressor_running": self.coordinator.compressor_running(),
             "defrost": flag(get("defrost")),
             "flow_temp": num(get("outlet_temperature")),
             "return_temp": num(get("inlet_temperature")),

@@ -14,6 +14,11 @@ log of adaptive control and the hub settings. It is served by the websocket comm
   recommendation, panel path);
 * ``report_notify``: ``""`` = no notification, ``persistent`` = a persistent notification,
   ``notify.<name>`` = that notify action with the text summary and the panel link.
+
+0.11.0: the COP figures come from the energy ledgers (:mod:`..core.energy.ledger`) of this
+entry (split into space heating / hot water when the Aurora heats a tank), of the water heaters
+and, for the system COP, of every loaded entry that measures heat (see
+:meth:`SmartManager.system_ledgers <..smart.manager.SmartManager.system_ledgers>`).
 """
 
 from __future__ import annotations
@@ -65,7 +70,8 @@ def _water_heaters(hass: HomeAssistant, entry_id: str) -> list[WaterHeaterInput]
             continue
         if "space_heating" in profile.features:
             continue
-        result.append(WaterHeaterInput(entry.title, smart.stats))
+        ledger = smart.ledger if "ledger" in smart.groups else None
+        result.append(WaterHeaterInput(entry.title, smart.stats, ledger))
     return result
 
 
@@ -100,6 +106,9 @@ def build_report(
         context=report_context(hub),
         curve_log=controller.autotune.log if controller is not None else (),
         water_heaters=_water_heaters(hub.hass, hub.entry.entry_id),
+        ledger=smart.ledger,
+        ledger_split="ledger_split" in smart.groups,
+        system_ledgers=[ledger for _title, ledger in smart.system_ledgers()[0]],
     )
     report["title"] = hub.entry.title
     report["panel_path"] = PANEL_REPORT_PATH
@@ -167,6 +176,7 @@ class WeeklyReporter:
                 "period_start": report["period"]["start"],
                 "period_end": report["period"]["end"],
                 "scop": current["scop"],
+                "system_cop": current["system_cop"],
                 "cost": current["cost"],
                 "electricity_kwh": current["electricity_kwh"],
                 "recommendation": report["recommendation"]["key"],

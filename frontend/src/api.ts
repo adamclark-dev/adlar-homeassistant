@@ -5,6 +5,7 @@ import {
   DAYS,
   type AreaSuggestion,
   type AreaSyncResult,
+  type CopResult,
   type HomeAssistant,
   type HubConfig,
   type HubEntry,
@@ -248,6 +249,10 @@ export const fetchReport = async (
   weeksBack = 0,
 ): Promise<WeeklyReport> =>
   hass.callWS<WeeklyReport>({ type: `${P}/report`, entry_id: entryId, weeks_back: weeksBack });
+
+/** Energy-based COP (ledger): 24 h / 7 d / 30 d, system and per day for the last `days` days. */
+export const fetchCop = async (hass: HomeAssistant, entryId: string, days = 30): Promise<CopResult> =>
+  hass.callWS<CopResult>({ type: `${P}/cop`, entry_id: entryId, days });
 
 /** Learned heat-up rate and the full pre-heat accuracy log of one room. */
 export const fetchRoomInsights = async (

@@ -233,6 +233,33 @@
       "scop_quality": {
         "default": "mdi:database-check-outline"
       },
+      "cop_24h": {
+        "default": "mdi:chart-timeline-variant"
+      },
+      "cop_7d": {
+        "default": "mdi:chart-timeline-variant"
+      },
+      "cop_30d": {
+        "default": "mdi:chart-timeline-variant"
+      },
+      "space_heating_cop_7d": {
+        "default": "mdi:radiator"
+      },
+      "dhw_cop_7d": {
+        "default": "mdi:water-thermometer-outline"
+      },
+      "system_cop_24h": {
+        "default": "mdi:home-lightning-bolt-outline"
+      },
+      "system_cop_7d": {
+        "default": "mdi:home-lightning-bolt-outline"
+      },
+      "system_cop_30d": {
+        "default": "mdi:home-lightning-bolt-outline"
+      },
+      "heat_produced": {
+        "default": "mdi:fire"
+      },
       "energy_price_current": {
         "default": "mdi:cash"
       },

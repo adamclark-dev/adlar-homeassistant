@@ -18,6 +18,12 @@ one room or, without ``room_id``, every room).
 
 0.10.0: ``report`` (read only, no admin needed; ``weeks_back`` 0..7) returns the weekly report
 (:mod:`.report`); error ``not_supported`` without smart features.
+
+0.11.0: ``cop`` (read only; ``days`` 1..35, default 30) returns the energy-based COP of the
+ledger: ``windows`` (24h / 7d / 30d of this heat pump), ``system`` (the same over every heat
+pump with a heat measurement plus the extra power sensors, with the device titles), ``split``
+(space heating / hot water figures apply) and ``days`` (per local day: heat, electricity,
+COP). Error ``not_supported`` without smart features.
 """
 
 from __future__ import annotations
@@ -30,9 +36,11 @@ from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
+from homeassistant.util import dt as dt_util
 import probatio
 
 from ..const import DOMAIN
+from ..core.energy.ledger import KEEP_DAYS, WINDOW_HOURS
 from ..core.hub.errors import HubValidationError
 from ..core.hub.model import (
     OVERRIDE_DURATIONS,
@@ -509,6 +517,52 @@ def ws_report(
     connection.send_result(msg["id"], build_report(hub, msg["weeks_back"]))
 
 
+@websocket_api.websocket_command(
+    {
+        probatio.Required("type"): f"{PREFIX}/cop",
+        probatio.Required("entry_id"): str,
+        probatio.Optional("days", default=30): probatio.All(
+            int, probatio.Range(min=1, max=KEEP_DAYS)
+        ),
+    }
+)
+@callback
+def ws_cop(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Energy-based COP of the ledger: windows, system and per day."""
+    if (hub := _hub(hass, connection, msg)) is None:
+        return
+    smart = hub.smart
+    if smart is None:
+        connection.send_error(
+            msg["id"], websocket_api.ERR_NOT_SUPPORTED, "No smart features for this heat pump"
+        )
+        return
+    now_ms = dt_util.utcnow().timestamp() * 1000
+    included, excluded = smart.system_ledgers()
+    connection.send_result(
+        msg["id"],
+        {
+            "split": "ledger_split" in smart.groups,
+            "windows": {
+                name: smart.ledger.totals(now_ms, smart.tz, hours).summary()
+                for name, hours in WINDOW_HOURS.items()
+            },
+            "system": {
+                "devices": [title for title, _ledger in included if title],
+                "extra_power": any(not title for title, _ledger in included),
+                "not_included": excluded,
+                "windows": {
+                    name: smart.system_totals(now_ms, hours).summary()
+                    for name, hours in WINDOW_HOURS.items()
+                },
+            },
+            "days": smart.ledger.daily(now_ms, smart.tz, msg["days"]),
+        },
+    )
+
+
 HANDLERS: tuple[Handler, ...] = (
     ws_entries,
     ws_config_get,
@@ -527,6 +581,7 @@ HANDLERS: tuple[Handler, ...] = (
     ws_areas_exclude,
     ws_subscribe,
     ws_report,
+    ws_cop,
 )
 
 

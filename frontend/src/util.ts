@@ -156,6 +156,16 @@ export const warningText = (hass: HomeAssistant, w: HubWarning, roomName?: strin
   if (roomName) parts.push(roomName);
   if (w.entity_id) parts.push(entityName(hass, w.entity_id));
   if (w.curve) parts.push(`curve ${w.curve}`);
+  const since = parseTime(w.since);
+  const last = parseTime(w.last_seen);
+  if (since || last) {
+    const label = w.last_seen_kind === "last_seen" ? "last seen" : "last report";
+    const when = [
+      since ? `not responding since ${fmtWhen(hass, since)}` : "",
+      last ? `${since ? "(" : ""}${label} ${fmtWhen(hass, last)}${since ? ")" : ""}` : "",
+    ].filter(Boolean);
+    parts.push(when.join(" "));
+  }
   return parts.length ? `${base}: ${parts.join(" · ")}` : base;
 };
 

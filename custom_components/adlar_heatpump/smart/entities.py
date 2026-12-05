@@ -40,11 +40,15 @@ from .const import (
     GROUP_DEFROST,
     GROUP_ENERGY,
     GROUP_FORECAST,
+    GROUP_HEAT_PRODUCED,
     GROUP_HOT_WATER_COP,
     GROUP_INDOOR,
     GROUP_INSIGHTS,
+    GROUP_LEDGER,
+    GROUP_LEDGER_SPLIT,
     GROUP_PRICE,
     GROUP_REPORT,
+    GROUP_SYSTEM_COP,
     PRICE_CATEGORY_STATES,
 )
 
@@ -77,6 +81,8 @@ class SmartSensorDef:
     unrecorded: bool = False
     # state_class total with last_reset = local midnight (a daily total that resets then)
     daily_reset: bool = False
+    # unavailable while the value is None (energy-based COP below 0.1 kWh in its window)
+    needs_value: bool = False
 
 
 SENSORS: tuple[SmartSensorDef, ...] = (
@@ -334,6 +340,28 @@ SENSORS: tuple[SmartSensorDef, ...] = (
         state_class=SensorStateClass.TOTAL_INCREASING,
         precision=2,
     ),
+    # energy-based COP of the ledger (0.11.0): Σheat ÷ Σelectricity incl. standby and defrost
+    *(
+        SmartSensorDef(key=key, group=group, state_class=MEAS, precision=2, needs_value=True)
+        for key, group in (
+            ("cop_24h", GROUP_LEDGER),
+            ("cop_7d", GROUP_LEDGER),
+            ("cop_30d", GROUP_LEDGER),
+            ("space_heating_cop_7d", GROUP_LEDGER_SPLIT),
+            ("dhw_cop_7d", GROUP_LEDGER_SPLIT),
+            ("system_cop_24h", GROUP_SYSTEM_COP),
+            ("system_cop_7d", GROUP_SYSTEM_COP),
+            ("system_cop_30d", GROUP_SYSTEM_COP),
+        )
+    ),
+    SmartSensorDef(
+        key="heat_produced",
+        group=GROUP_HEAT_PRODUCED,
+        unit=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        precision=2,
+    ),
 )
 
 
@@ -408,6 +436,12 @@ class SmartSensor(SmartEntity, SensorEntity):
         if defn.unrecorded:
             self._unrecorded_attributes = frozenset({MATCH_ALL})
         self._daily_reset = defn.daily_reset
+        self._needs_value = defn.needs_value
+
+    @property
+    def available(self) -> bool:
+        """Always available, except COP figures without enough energy in their window."""
+        return not self._needs_value or self.manager.values.get(self.key) is not None
 
     @property
     def last_reset(self) -> datetime | None:
@@ -430,7 +464,7 @@ class SmartSensor(SmartEntity, SensorEntity):
         return self.manager.attrs.get(self.key)
 
     def _snapshot(self) -> Any:
-        return (self.native_value, repr(self.extra_state_attributes))
+        return (self.available, self.native_value, repr(self.extra_state_attributes))
 
 
 class CheapHoursBinarySensor(SmartEntity, BinarySensorEntity):

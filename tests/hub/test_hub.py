@@ -22,7 +22,7 @@ from custom_components.adlar_heatpump.hub.const import (
     room_device_identifier,
     room_unique_id,
 )
-from custom_components.adlar_heatpump.hub.manager import HubManager
+from custom_components.adlar_heatpump.hub.manager import HubManager, iso_from_ms
 from custom_components.adlar_heatpump.smart.manager import HubInput, SmartManager
 
 from ..conftest import DEVICE_ID, FakeTuya, make_entry, setup_entry, wait_for
@@ -594,7 +594,13 @@ async def test_failing_trv_writes_back_off(
     await hub.async_evaluate()
     await hass.async_block_till_done()
     warning = {"key": "trv_not_responding", "room_id": room_id, "entity_id": TRV}
-    assert warning in hub.status()["warnings"]
+
+    def not_responding() -> list[dict[str, Any]]:
+        return [w for w in hub.status()["warnings"] if {k: w.get(k) for k in warning} == warning]
+
+    (shown,) = not_responding()
+    assert shown["since"] == iso_from_ms(backoff.since_ms[TRV])
+    assert shown["last_seen_kind"] == "last_report"  # no last-seen sensor: the state's report
     # within the back-off nothing is written (the 60 s rate limit is skipped here)
     hub._trv_writes.clear()
     await hub.async_evaluate()
@@ -627,7 +633,62 @@ async def test_failing_trv_writes_back_off(
     await hub.async_evaluate()
     await hass.async_block_till_done()
     assert calls
-    assert warning not in hub.status()["warnings"]
+    assert not not_responding()
+
+
+async def test_trv_backoff_survives_restart_and_last_seen(
+    hass: HomeAssistant, aurora_fake: FakeTuya, caplog: pytest.LogCaptureFixture
+) -> None:
+    """0.11.0: an outage continues over a restart (no second warning); last seen from Z2M."""
+    entry = make_entry("aurora")
+    entry.add_to_hass(hass)
+    # a Zigbee2MQTT style TRV with a last-seen sensor on its device
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={("mqtt", "trv1")}
+    )
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "climate", "mqtt", "trv1_climate", suggested_object_id="living_trv", device_id=device.id
+    )
+    registry.async_get_or_create(
+        "sensor",
+        "mqtt",
+        "trv1_last_seen",
+        suggested_object_id="living_trv_last_seen",
+        device_id=device.id,
+    )
+    hass.states.async_set("sensor.living_trv_last_seen", "2026-12-05T08:15:00+00:00")
+    _trv(hass, current=22.0, setpoint=18.0)
+    _sensor(hass, 20.0)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    async def _fail(call: ServiceCall) -> None:
+        raise HomeAssistantError("device did not respond")
+
+    hass.services.async_register("climate", "set_temperature", _fail)
+    caplog.set_level(logging.DEBUG, logger="custom_components.adlar_heatpump.hub.manager")
+    room_id = await _room(_hub(entry), comfort_temp=21)
+    await hass.async_block_till_done()
+    since = _hub(entry)._trv_backoff.since_ms[TRV]
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    hub = _hub(entry)
+    assert hub._trv_backoff.failing(TRV)
+    assert hub._trv_backoff.since_ms[TRV] == since
+    hub._trv_backoff.until_ms[TRV] = 0
+    hub._trv_writes.clear()
+    await hub.async_evaluate()
+    await hass.async_block_till_done()
+    assert hub._trv_backoff.failures[TRV] == 2
+    failed = [r for r in caplog.records if "writing climate.living_trv failed" in r.message]
+    assert [r.levelno for r in failed] == [logging.WARNING, logging.DEBUG]
+    (warning,) = [w for w in hub.status()["warnings"] if w["key"] == "trv_not_responding"]
+    assert warning["room_id"] == room_id
+    assert warning["since"] == iso_from_ms(since)
+    assert warning["last_seen"] == "2026-12-05T08:15:00+00:00"
+    assert warning["last_seen_kind"] == "last_seen"
 
 
 async def test_heating_curve_warning(hass: HomeAssistant, aurora_fake: FakeTuya) -> None:

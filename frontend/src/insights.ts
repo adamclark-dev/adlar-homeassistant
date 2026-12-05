@@ -3,7 +3,7 @@
 
 import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { mdiArrowLeft, mdiChartLine } from "@mdi/js";
-import { errorMessage, fetchRoomInsights, resetLearning } from "./api";
+import { errorMessage, fetchCop, fetchRoomInsights, resetLearning } from "./api";
 import type { ChartBand, ChartSeries } from "./chart";
 import "./chart";
 import {
@@ -16,6 +16,7 @@ import {
   fetchSeries,
   type DailyResult,
   intervals,
+  isoDayStart,
   statePoints,
   type ChartPoint,
   type DayValue,
@@ -24,6 +25,9 @@ import {
 import { sharedStyles } from "./styles";
 import type {
   AccuracyEntry,
+  CopFigures,
+  CopResult,
+  CopWindow,
   HistoryResult,
   HistoryState,
   HomeAssistant,
@@ -770,7 +774,13 @@ const cacheSet = (key: string, data: unknown): void => {
   }
 };
 
-type PartName = "demand" | "adjustment" | "temps" | "daily" | `water:${string}`;
+type PartName = "demand" | "adjustment" | "temps" | "daily" | "cop" | `water:${string}`;
+
+const COP_WINDOWS: { key: CopWindow; label: string }[] = [
+  { key: "24h", label: "24 hours" },
+  { key: "7d", label: "7 days" },
+  { key: "30d", label: "30 days" },
+];
 
 /** End of a chart window: the next full minute (a reload within the minute keeps its key). */
 const windowEnd = (): number => Math.ceil(Date.now() / 60e3) * 60e3;
@@ -785,6 +795,7 @@ export class AdlarHubInsights extends InsightsBase {
   declare private _errors: Record<string, string>;
   declare private _resetting: boolean;
   declare private _water: Record<string, WaterData>;
+  declare private _cop: CopResult | null;
 
   static override properties = {
     hass: { attribute: false },
@@ -802,6 +813,7 @@ export class AdlarHubInsights extends InsightsBase {
     _errors: { state: true },
     _resetting: { state: true },
     _water: { state: true },
+    _cop: { state: true },
   };
 
   /** Current key per part: a response for an older key is dropped. */
@@ -818,6 +830,7 @@ export class AdlarHubInsights extends InsightsBase {
     this._errors = {};
     this._resetting = false;
     this._water = {};
+    this._cop = null;
   }
 
   protected _loadKey(): string {
@@ -934,7 +947,20 @@ export class AdlarHubInsights extends InsightsBase {
       })),
       this._loadDaily(force),
       this._loadWater(force),
+      this._loadCop(force),
     ]);
+  }
+
+  /** Energy-based COP of the heat pump's ledger (windows, system and per day). */
+  private async _loadCop(force: boolean): Promise<void> {
+    if (!this.entryId) return;
+    await this._part<CopResult>(
+      "cop",
+      String(this._days),
+      force,
+      () => fetchCop(this.hass, this.entryId, this._days),
+      (d) => (this._cop = d),
+    );
   }
 
   /** Daily energy and cost: daily statistics; without them only today (never days of history). */
@@ -1233,6 +1259,56 @@ export class AdlarHubInsights extends InsightsBase {
     ${this._noStatsNote([e?.energy_today, e?.cost_today], this._noStats)}`;
   }
 
+  private _renderCop(): TemplateResult {
+    const c = this._cop;
+    if (this._errors["cop"]) {
+      return html`<p class="note muted">The COP could not be loaded: ${this._errors["cop"]}</p>`;
+    }
+    const cop = (f: CopFigures | undefined): string => fmtNum(this.hass, f?.cop, 2);
+    const kwh = (v: number | null | undefined): string => fmtNum(this.hass, v, 1, "kWh");
+    const system = c?.system;
+    const showSystem = !!system && (system.devices.length > 1 || system.extra_power);
+    const week = c?.windows["7d"];
+    const byDay = new Map((c?.days ?? []).map((d) => [isoDayStart(d.date), d.cop]));
+    const bars = daySlots(this._days).map((s) => ({ t: s.t, v: byDay.get(s.t) ?? null }));
+    return html`<section class="card" aria-labelledby="cop-title">
+        <h2 id="cop-title">Efficiency (COP)</h2>
+        <dl class="tiles">
+          ${COP_WINDOWS.map(
+            (w) => html`<div><dt>Heat pump, ${w.label}</dt><dd>${cop(c?.windows[w.key])}</dd></div>`,
+          )}
+          ${c?.split
+            ? html`<div><dt>Space heating, 7 days</dt><dd>${fmtNum(this.hass, week?.space_heating_cop, 2)}</dd></div>
+                <div><dt>Hot water, 7 days</dt><dd>${fmtNum(this.hass, week?.hot_water_cop, 2)}</dd></div>`
+            : nothing}
+          ${showSystem
+            ? COP_WINDOWS.map(
+                (w) => html`<div><dt>System, ${w.label}</dt><dd>${cop(system?.windows[w.key])}</dd></div>`,
+              )
+            : nothing}
+        </dl>
+        <p class="note muted">
+          Heat delivered divided by all electricity used, standby and defrost included (7 days:
+          ${kwh(week?.heat_kwh)} heat, ${kwh(week?.electricity_kwh)} electricity, of which
+          ${kwh(week?.standby_kwh)} standby). “—” means less than 0.1 kWh was measured.
+          ${showSystem
+            ? html`System: ${[...(system?.devices ?? []), ...(system?.extra_power ? ["extra power sensors"] : [])].join(", ")}.`
+            : nothing}
+        </p>
+      </section>
+      <adlar-bar-chart
+        class="card"
+        heading="COP per day"
+        description=${`Column chart of the heat pump's COP per day (heat divided by electricity, standby included) over the last ${this._days} days.`}
+        unit=""
+        .locale=${locale(this.hass)}
+        ?dark=${this._dark}
+        ?loading=${this._busy["cop"] ?? false}
+        .bars=${bars}
+        .format=${(v: number | null) => fmtNum(this.hass, v, 2)}
+      ></adlar-bar-chart>`;
+  }
+
   private _renderRooms(): TemplateResult {
     const byId = new Map((this.status?.rooms ?? []).map((r) => [r.id, r]));
     return html`<section class="card" aria-labelledby="rooms-learn-title">
@@ -1341,6 +1417,7 @@ export class AdlarHubInsights extends InsightsBase {
           )}
         </div>
         ${this._renderDaily()}
+        ${this._renderCop()}
       </section>
       ${(this.status?.water_heaters ?? []).map((w) => this._renderWaterHeater(w))}
       ${this._renderRooms()}

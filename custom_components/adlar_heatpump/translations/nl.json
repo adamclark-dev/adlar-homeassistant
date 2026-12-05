@@ -204,7 +204,8 @@
               "wind_speed_entity": "Windsnelheid",
               "solar_power_entity": "Vermogen zonnepanelen (W)",
               "solar_radiation_entity": "Zonnestraling (W/m²)",
-              "electricity_price_entity": "Stroomprijs"
+              "electricity_price_entity": "Stroomprijs",
+              "system_extra_power_entities": "Extra vermogen van het verwarmingssysteem (systeem-COP)"
             },
             "data_description": {
               "indoor_temperature_entity": "Kamertemperatuursensor voor de adaptieve regeling en het gebouwmodel (vervangt de flow 'binnentemperatuur sturen').",
@@ -214,7 +215,8 @@
               "wind_speed_entity": "Optionele windsnelheid voor windcorrectie; m/s en andere eenheden worden omgerekend naar km/h.",
               "solar_power_entity": "Optionele PV-opbrengst, omgerekend naar zonnestraling met de grootte van de zonnepanelen.",
               "solar_radiation_entity": "Optionele sensor voor globale straling voor het gebouwmodel.",
-              "electricity_price_entity": "Day-ahead-prijssensor (Nord Pool, ENTSO-e, Octopus Energy, Tibber-stijl of algemene prijslijstattributen); anders wordt alleen de status gebruikt als huidige prijs. Kies voor Octopus Energy de sensor met het huidige elektriciteitstarief: de tarieven van vandaag en morgen worden uit de bijbehorende dagtarief-events gelezen."
+              "electricity_price_entity": "Day-ahead-prijssensor (Nord Pool, ENTSO-e, Octopus Energy, Tibber-stijl of algemene prijslijstattributen); anders wordt alleen de status gebruikt als huidige prijs. Kies voor Octopus Energy de sensor met het huidige elektriciteitstarief: de tarieven van vandaag en morgen worden uit de bijbehorende dagtarief-events gelezen.",
+              "system_extra_power_entities": "Optionele vermogenssensoren (W of kW) van andere delen van het verwarmingssysteem, bijvoorbeeld circulatiepompen of een elektrisch bijverwarmingselement. Hun elektriciteit wordt meegeteld in de systeem-COP (alle Adlar-warmtepompen samen), die alleen bij de eerste Aurora-warmtepomp wordt getoond."
             }
           },
           "cop": {
@@ -1077,6 +1079,33 @@
       },
       "scop_quality": {
         "name": "SCOP-datakwaliteit"
+      },
+      "cop_24h": {
+        "name": "COP (24 uur)"
+      },
+      "cop_7d": {
+        "name": "COP (7 dagen)"
+      },
+      "cop_30d": {
+        "name": "COP (30 dagen)"
+      },
+      "space_heating_cop_7d": {
+        "name": "COP ruimteverwarming (7 dagen)"
+      },
+      "dhw_cop_7d": {
+        "name": "COP warm water (7 dagen, warmtepomp)"
+      },
+      "system_cop_24h": {
+        "name": "Systeem-COP (24 uur)"
+      },
+      "system_cop_7d": {
+        "name": "Systeem-COP (7 dagen)"
+      },
+      "system_cop_30d": {
+        "name": "Systeem-COP (30 dagen)"
+      },
+      "heat_produced": {
+        "name": "Geproduceerde warmte"
       },
       "building_thermal_mass": {
         "name": "Thermische massa"

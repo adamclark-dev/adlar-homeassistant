@@ -413,6 +413,24 @@ def test_trv_backoff_doubles_up_to_30_minutes() -> None:
     assert backoff.blocked_until("climate.a", 62_000) is None
 
 
+def test_trv_backoff_round_trip() -> None:
+    """0.11.0: failures, back-off end and outage start survive to_dict / from_dict."""
+    backoff = TrvBackoff()
+    backoff.failed("climate.a", 1000)
+    backoff.failed("climate.a", 70_000)
+    assert backoff.failing_since("climate.a") == 1000
+    restored = TrvBackoff.from_dict(backoff.to_dict())
+    assert restored == backoff
+    assert restored.failed("climate.a", 200_000) == 3
+    assert restored.failing_since("climate.a") == 1000
+    restored.reset("climate.a")
+    assert restored.failing_since("climate.a") is None
+    assert restored.failed("climate.a", 300_000) == 1
+    assert restored.failing_since("climate.a") == 300_000
+    assert TrvBackoff.from_dict({"x": {"failures": 0}, "y": "bad", 3: {}}) == TrvBackoff()
+    assert TrvBackoff.from_dict(None) == TrvBackoff()
+
+
 def test_trv_reported_change() -> None:
     """A new HVAC mode / setpoint (or availability) counts, a temperature report does not."""
     old = {"temperature": 20, "current_temperature": 19}

@@ -14,7 +14,9 @@
   or a same-device sensor / number ranked by its name (:func:`valve_entity_rank`).
 * Failing writes back off (0.9.1, :class:`TrvBackoff`): after the n-th consecutive failure
   a TRV is not written for 1, 2, 4, ... minutes, at most 30; reset on a successful write or
-  when the TRV reports a change (see :func:`trv_reported_change`).
+  when the TRV reports a change (see :func:`trv_reported_change`). Since 0.11.0 the failures,
+  the back-off end and the start of the outage (``since_ms``) are persisted (``to_dict`` /
+  ``from_dict``), so a restart during an outage continues it instead of starting a new one.
 """
 
 from __future__ import annotations
@@ -227,6 +229,7 @@ class TrvBackoff:
 
     failures: dict[str, int] = field(default_factory=dict)
     until_ms: dict[str, float] = field(default_factory=dict)
+    since_ms: dict[str, float] = field(default_factory=dict)  # first failure of the outage
 
     def blocked_until(self, entity_id: str, now_ms: float) -> float | None:
         """End of the back-off of a TRV, or None when it may be written now."""
@@ -238,16 +241,56 @@ class TrvBackoff:
         count = self.failures.get(entity_id, 0) + 1
         self.failures[entity_id] = count
         self.until_ms[entity_id] = now_ms + backoff_delay_ms(count)
+        self.since_ms.setdefault(entity_id, now_ms)
         return count
 
     def reset(self, entity_id: str) -> bool:
         """Forget the failures of a TRV (write succeeded / it reported); True if it had any."""
         self.until_ms.pop(entity_id, None)
+        self.since_ms.pop(entity_id, None)
         return self.failures.pop(entity_id, None) is not None
 
     def failing(self, entity_id: str) -> bool:
         """Whether the last write(s) to this TRV failed."""
         return entity_id in self.failures
+
+    def failing_since(self, entity_id: str) -> float | None:
+        """Epoch ms of the first failed write of the current outage (None when not failing)."""
+        return self.since_ms.get(entity_id) if entity_id in self.failures else None
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON form ``{entity_id: {failures, until_ms, since_ms}}``."""
+        return {
+            entity_id: {
+                "failures": count,
+                "until_ms": self.until_ms.get(entity_id),
+                "since_ms": self.since_ms.get(entity_id),
+            }
+            for entity_id, count in self.failures.items()
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> TrvBackoff:
+        """Lenient restore (entries without a positive failure count are dropped)."""
+        backoff = cls()
+        if not isinstance(data, Mapping):
+            return backoff
+        for entity_id, raw in data.items():
+            if not isinstance(entity_id, str) or not isinstance(raw, Mapping):
+                continue
+            count = raw.get("failures")
+            if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+                continue
+            backoff.failures[entity_id] = count
+            for name, target in (("until_ms", backoff.until_ms), ("since_ms", backoff.since_ms)):
+                value = raw.get(name)
+                if (
+                    isinstance(value, int | float)
+                    and not isinstance(value, bool)
+                    and math.isfinite(value)
+                ):
+                    target[entity_id] = float(value)
+        return backoff
 
 
 def trv_reported_change(

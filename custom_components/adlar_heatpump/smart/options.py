@@ -50,7 +50,7 @@ def _selector(opt: OptionDef) -> Any:
                     mode=SelectSelectorMode.DROPDOWN,
                 )
             )
-        case "entity":
+        case "entity" | "entities":
             filters: list[EntityWithDeviceFilterSelectorConfig] = []
             for domain in opt.domains:
                 if domain == "sensor" and opt.device_classes:
@@ -61,7 +61,9 @@ def _selector(opt: OptionDef) -> Any:
                     )
                 else:
                     filters.append(EntityWithDeviceFilterSelectorConfig(domain=domain))
-            return EntitySelector(EntitySelectorConfig(filter=filters))
+            return EntitySelector(
+                EntitySelectorConfig(filter=filters, multiple=opt.kind == "entities")
+            )
         case _:
             return TextSelector()
 
@@ -80,7 +82,7 @@ def smart_option_sections(hass: HomeAssistant, features: frozenset[str]) -> dict
         for opt in relevant:
             if opt.section != name:
                 continue
-            if opt.kind == "entity":
+            if opt.kind in ("entity", "entities"):
                 fields[probatio.Optional(opt.key)] = _selector(opt)
             else:
                 fields[probatio.Optional(opt.key, default=defaults[opt.key])] = _selector(opt)

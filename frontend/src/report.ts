@@ -4,7 +4,7 @@
 import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { errorMessage, fetchReport } from "./api";
 import "./chart";
-import type { DayValue } from "./recorder";
+import { isoDayStart as dayStart, type DayValue } from "./recorder";
 import { sharedStyles } from "./styles";
 import type {
   HomeAssistant,
@@ -26,12 +26,6 @@ interface MetricRow<T> {
   /** Lower is better (shown in the change column). */
   lowerBetter?: boolean;
 }
-
-/** "2026-12-06" -> local midnight (epoch ms). */
-const dayStart = (iso: string): number => {
-  const [y, m, d] = iso.split("-").map(Number);
-  return new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1).getTime();
-};
 
 export class AdlarHubReport extends LitElement {
   declare hass: HomeAssistant;
@@ -172,8 +166,32 @@ export class AdlarHubReport extends LitElement {
   }
 
   private _renderHeatPump(r: WeeklyReport): TemplateResult {
+    const ledger = r.current.cop_source === "ledger";
     const rows: MetricRow<ReportMetrics>[] = [
-      { label: "SCOP (energy-weighted)", value: (m) => m.scop, fmt: this._num(2) },
+      {
+        label: ledger ? "COP (heat ÷ electricity, incl. standby and defrost)" : "SCOP (energy-weighted)",
+        value: (m) => m.scop,
+        fmt: this._num(2),
+      },
+      ...(r.current.space_heating_cop != null || r.previous.space_heating_cop != null
+        ? [
+            { label: "Space heating COP", value: (m: ReportMetrics) => m.space_heating_cop, fmt: this._num(2) },
+            { label: "Hot water COP", value: (m: ReportMetrics) => m.hot_water_cop, fmt: this._num(2) },
+          ]
+        : []),
+      ...(r.current.system_cop != null || r.previous.system_cop != null
+        ? [{ label: "System COP (all heat pumps)", value: (m: ReportMetrics) => m.system_cop, fmt: this._num(2) }]
+        : []),
+      ...(ledger
+        ? [
+            {
+              label: "Standby electricity",
+              value: (m: ReportMetrics) => m.standby_kwh,
+              fmt: this._num(2, "kWh"),
+              lowerBetter: true,
+            },
+          ]
+        : []),
       { label: "Electricity", value: (m) => m.electricity_kwh, fmt: this._num(1, "kWh"), lowerBetter: true },
       { label: "Heat delivered", value: (m) => m.heat_kwh, fmt: this._num(1, "kWh") },
       { label: "Cost", value: (m) => m.cost, fmt: (v) => fmtCost(this.hass, v), lowerBetter: true },
@@ -313,7 +331,12 @@ export class AdlarHubReport extends LitElement {
     const rows: MetricRow<WaterHeaterMetrics>[] = [
       { label: "Electricity", value: (m) => m.electricity_kwh, fmt: this._num(1, "kWh"), lowerBetter: true },
       { label: "Hot water heat", value: (m) => m.heat_kwh, fmt: this._num(1, "kWh") },
-      { label: "Hot water COP", value: (m) => m.hot_water_cop, fmt: this._num(2) },
+      { label: "Hot water COP (accepted cycles)", value: (m) => m.hot_water_cop, fmt: this._num(2) },
+      {
+        label: "COP incl. standby and rejected cycles",
+        value: (m) => m.ledger_cop,
+        fmt: this._num(2),
+      },
       { label: "Heating cycles", value: (m) => m.cycles, fmt: this._num(0) },
       { label: "Electric heater", value: (m) => m.heater_kwh, fmt: this._num(1, "kWh"), lowerBetter: true },
       { label: "Heater share of electricity", value: (m) => m.heater_share_pct, fmt: this._num(0, "%"), lowerBetter: true },

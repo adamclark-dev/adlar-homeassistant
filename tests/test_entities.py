@@ -283,9 +283,18 @@ async def test_aurora_fault_and_defrost(
     assert hass.states.get(problem).state == STATE_ON
     assert hass.states.get(climate).attributes[ATTR_HVAC_ACTION] == HVACAction.DEFROSTING
 
-    aurora_fake.push({15: 42, 27: False, 33: False})
+    aurora_fake.push({15: 42, 20: 0, 27: False, 33: False})
     await wait_for(lambda: hass.states.get(fault).state == "unknown")
     assert hass.states.get(climate).attributes[ATTR_HVAC_ACTION] == HVACAction.IDLE
+
+    # DPS 27 stuck on (live Aurora) while the frequency says stopped / running
+    aurora_fake.push({27: True})
+    await hass.async_block_till_done()
+    assert hass.states.get(climate).attributes[ATTR_HVAC_ACTION] == HVACAction.IDLE
+    aurora_fake.push({20: 45})
+    await wait_for(
+        lambda: hass.states.get(climate).attributes[ATTR_HVAC_ACTION] == HVACAction.HEATING
+    )
 
 
 # ------------------------------------------------------------------ Fjord Pro

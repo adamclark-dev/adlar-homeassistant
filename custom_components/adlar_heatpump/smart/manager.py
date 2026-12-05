@@ -47,6 +47,24 @@ on stop): energy, heat, cost per price level (the hub's price levels of :attr:`h
 temperatures, defrost minutes, compressor starts (the heating hub's cycle tracker when present,
 else the compressor DP), room comfort (the hub's rooms) and hot water cycles (Fjord). The
 weekly report (:mod:`..hub.report`) reads them; ``report_last_sent_ms`` is kept there too.
+
+Energy ledger (0.11.0, :mod:`..core.energy.ledger`, every profile): every 30 s the held state
+is integrated into hourly heat / electricity buckets (35 days, in the history Store, which is
+version 3 since). Aurora: electricity = the external power meter when it reported within the
+hour, else the power module (DPS 104, while connected and a power module is set), always
+(standby and defrost included); heat = flow (external flow meter, else DPS 39) × 4.186 ×
+(outlet − inlet) while the compressor runs or defrosts, else COP × power as an estimate when no
+flow is known. The use comes from the operating mode (DPS 2): hot-water-only = hot water,
+cooling modes = cooling (excluded from the COP), everything else = space heating (a combined
+heating + hot water mode has no signal for which side is active, so it counts as space heating).
+Fjord: electricity = the counted interval energy (DPS 159 + 160, booked in the middle of its
+15-minute interval) or, with an external power meter, the integrated meter (standby included);
+heat = the accepted hot water cycles (the same heat as ``hot_water_heat_delivered``). Published
+as the ``cop_24h`` / ``cop_7d`` / ``cop_30d`` sensors (and a space heating / hot water split, heat
+produced, system COP on the first Aurora entry: every adlar ledger with a heat measurement plus
+the ``system_extra_power_entities``). The tick republishes these sensors at most every 5 minutes
+(their attributes change on every running tick; 30 s would mean a state write per sensor per
+tick); other publications (hot water cycles, start) are immediate.
 """
 
 from __future__ import annotations
@@ -73,7 +91,7 @@ from homeassistant.helpers.event import (
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from ..const import DOMAIN, ISSUE_HEATING_CURVE
+from ..const import CONF_MODEL, DOMAIN, ISSUE_HEATING_CURVE
 from ..core.adaptive.adaptive_cycle import (
     AdaptiveController,
     BuildingInputs,
@@ -102,6 +120,14 @@ from ..core.cop.scop import SCOPCalculator
 from ..core.energy.defrost_counter import Defrost24hCounter
 from ..core.energy.energy_tracker import EnergyTracker
 from ..core.energy.hot_water_cop import CycleOutcome, HotWaterCopTracker
+from ..core.energy.ledger import (
+    WINDOW_HOURS,
+    EnergyLedger,
+    LedgerSample,
+    LedgerTotals,
+    Use,
+    heat_power_w,
+)
 from ..core.energy.measured_power import InternalPowerReading
 from ..core.forecast.weather_advice import WeatherAdvisor, WeatherForecast, is_location_user_set
 from ..core.hub.price import classify_hours, level_at
@@ -114,10 +140,10 @@ from ..core.report.daily_stats import (
     local_date,
 )
 from ..core.report.performance_report import generate_report
-from ..core.util.jscompat import js_round
+from ..core.util.jscompat import js_round, js_round_to
 from ..core.util.time_format import format_hour_minute, next_local_time
 from ..entity import mode_state
-from ..profiles import Profile
+from ..profiles import PROFILES, Profile
 from ..profiles.base import parse_bool
 from .const import (
     ADAPTIVE_FIRST_DELAY,
@@ -139,11 +165,15 @@ from .const import (
     GROUP_DEFROST,
     GROUP_ENERGY,
     GROUP_FORECAST,
+    GROUP_HEAT_PRODUCED,
     GROUP_HOT_WATER_COP,
     GROUP_INDOOR,
     GROUP_INSIGHTS,
+    GROUP_LEDGER,
+    GROUP_LEDGER_SPLIT,
     GROUP_PRICE,
     GROUP_REPORT,
+    GROUP_SYSTEM_COP,
     HISTORY_SAVE_DELAY,
     HISTORY_STORE_VERSION,
     IDLE_COP_AFTER_MS,
@@ -151,6 +181,8 @@ from .const import (
     INDOOR_MAX,
     INDOOR_MIN,
     INSIGHTS_INTERVAL,
+    LEDGER_INTERVAL,
+    LEDGER_PUBLISH_INTERVAL_MS,
     OPTIONS_BY_KEY,
     PERFORMANCE_FIRST_DELAY,
     PERFORMANCE_INTERVAL,
@@ -171,6 +203,7 @@ from .const import (
     STATS_STORE_VERSION,
     STORE_MINOR_VERSION,
     STORE_VERSION,
+    SYSTEM_EXTRA_POWER,
     VALUE_KINDS,
     core_text,
     flatten_options,
@@ -186,7 +219,7 @@ from .price_source import (
     prices_from_state,
     rejected_price_entity,
 )
-from .sources import SourceBinder, SourceValue, octopus_rate_states
+from .sources import SourceBinder, SourceValue, octopus_rate_states, read_state
 from .weather import async_fetch_forecast
 
 if TYPE_CHECKING:
@@ -239,6 +272,21 @@ _SCOP_METHOD = {"power_estimation": "power_module", "insufficient_data": "temper
 
 def _now_ms() -> float:
     return dt_util.utcnow().timestamp() * 1000
+
+
+def system_entry_id(hass: HomeAssistant) -> str | None:
+    """Entry that shows the system COP: the enabled Aurora entry with the lowest entry id.
+
+    Stable regardless of the load order (configured entries, not only loaded ones).
+    """
+    ids = [
+        entry.entry_id
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.disabled_by is None
+        and (profile := PROFILES.get(entry.data.get(CONF_MODEL, ""))) is not None
+        and "adaptive" in profile.features
+    ]
+    return min(ids) if ids else None
 
 
 def _num(value: Any) -> float | None:
@@ -364,6 +412,13 @@ class SmartManager:
         self._last_rolling_update = 0.0
         self._last_rolling_sample = 0.0  # last non-idle rolling COP point (5-min sampling)
         self._scop_hour = HourlyCopAccumulator()  # energy-weighted COP of the current hour
+        # energy ledger (0.11.0): heat / electricity per hour incl. standby and defrost
+        self.ledger = EnergyLedger()
+        self._ledger_published_ms = 0.0  # last ledger publication by the 30 s tick
+        # system COP (first Aurora entry): extra electricity of the heating system
+        self.extra_ledger: EnergyLedger | None = (
+            EnergyLedger() if GROUP_SYSTEM_COP in self.groups else None
+        )
         self._heating_curve_issue: str | None = None  # curve of the raised repair issue
         self._runtime = CompressorRuntime()
         self._pending_cycle: CALLBACK_TYPE | None = None
@@ -434,10 +489,14 @@ class SmartManager:
         s = self.settings
         groups = {GROUP_ENERGY, GROUP_COST}
         if self._hot_water_cop_supported():
-            groups.add(GROUP_HOT_WATER_COP)
+            groups |= {GROUP_HOT_WATER_COP, GROUP_LEDGER}
         if not self.full:
             return groups
-        groups |= {GROUP_ADAPTIVE, GROUP_REPORT, GROUP_INDOOR}
+        groups |= {GROUP_ADAPTIVE, GROUP_REPORT, GROUP_INDOOR, GROUP_LEDGER, GROUP_HEAT_PRODUCED}
+        if self.coordinator.dhw_enabled:
+            groups.add(GROUP_LEDGER_SPLIT)
+        if system_entry_id(self.hass) == self.entry.entry_id:
+            groups.add(GROUP_SYSTEM_COP)
         if self.profile.climate is not None and self.profile.climate.defrost_dp is not None:
             groups.add(GROUP_DEFROST)
         if s.get("cop_calculation_enabled") is not False:
@@ -599,12 +658,16 @@ class SmartManager:
         return data
 
     def _history_to_save(self) -> dict[str, Any]:
-        return {
+        data = {
             "rolling_cop": self.rolling.export_data(),
             "scop": self.scop.export_data(),
             "last_rolling_sample": self._last_rolling_sample,
             "scop_hour": self._scop_hour.to_dict(),
+            "ledger": self.ledger.to_dict(),
         }
+        if self.extra_ledger is not None:
+            data["system_extra_ledger"] = self.extra_ledger.to_dict()
+        return data
 
     @callback
     def _schedule_save(self) -> None:
@@ -636,6 +699,9 @@ class SmartManager:
             self.scop.import_data(scop)
         self._last_rolling_sample = _num(data.get("last_rolling_sample")) or 0
         self._scop_hour = HourlyCopAccumulator.from_dict(data.get("scop_hour"))
+        self.ledger = EnergyLedger.from_dict(data.get("ledger"))
+        if self.extra_ledger is not None:
+            self.extra_ledger = EnergyLedger.from_dict(data.get("system_extra_ledger"))
 
     def _restore(self, data: Mapping[str, Any], now_ms: float) -> None:
         self.tracker.load_dict(data.get("energy"))
@@ -821,6 +887,7 @@ class SmartManager:
     def _start_timers(self) -> None:
         g = self.groups
         self._track_interval(self._energy_tick, ENERGY_TICK)
+        self._track_interval(self._ledger_tick, LEDGER_INTERVAL)
         self._track_interval(self._stats_tick, STATS_INTERVAL)
         self._unsubs.append(
             async_track_time_change(self.hass, self._midnight, hour=0, minute=0, second=0)
@@ -1123,6 +1190,12 @@ class SmartManager:
         received = update.received
         if update.counted_energy and self.interval_cost:
             self._account_interval_cost(sum(update.counted_energy.values()), now_ms)
+            if not self.external_power_configured:
+                # booked in the middle of the 15-minute interval it was used in
+                half = self.profile.interval_energy[0].interval_minutes * 30_000
+                self.ledger.add_electricity(
+                    now_ms - half, self.tz, sum(update.counted_energy.values()), "hot_water"
+                )
         if self.hot_water_cop is not None:
             self._update_hot_water_cop(now_ms, update.counted_energy)
         if self.full:
@@ -1130,8 +1203,8 @@ class SmartManager:
                 self._handle_defrost(bool(parse_bool(received[33])), now_ms)
             if 15 in received:
                 self._handle_fault(received[15])
-            if 27 in received:
-                self.stats.compressor(now_ms, self.tz, parse_bool(received[27]))
+            if not self.coordinator.compressor_dps.isdisjoint(received):
+                self.stats.compressor(now_ms, self.tz, self.coordinator.compressor_running())
             if 4 in update.changed and self.controller is not None:
                 setpoint = _num(self.coordinator.get_value("target_temperature"))
                 if setpoint is not None:
@@ -1177,6 +1250,7 @@ class SmartManager:
                 self.stats.add_hot_water_cycle(
                     cycle.end_ms, self.tz, cycle.heat_kwh, cycle.electricity_kwh
                 )
+                self.ledger.add_heat(cycle.end_ms, self.tz, cycle.heat_kwh, "hot_water")
                 _LOGGER.debug(
                     "Hot water cycle: COP %.2f (%.2f kWh heat, %.3f kWh electricity, +%.0f K)",
                     cycle.cop,
@@ -1188,7 +1262,9 @@ class SmartManager:
                 _LOGGER.debug("Hot water cycle not counted: %s", outcome.reason)
         if outcomes:
             self._publish_hot_water_cop(now_ms)
+            self._publish_ledger(now_ms)
             self._schedule_save()
+            self._schedule_history_save()
 
     @callback
     def _account_interval_cost(self, delta_kwh: float, now_ms: float) -> None:
@@ -1349,7 +1425,7 @@ class SmartManager:
             if self.hot_water_cop is not None
             else None
         )
-        running = parse_bool(self.coordinator.get_raw(27)) if self.full else None
+        running = self.coordinator.compressor_running() if self.full else None
         integral = None
         if (
             self.controller is not None
@@ -1398,6 +1474,176 @@ class SmartManager:
             _LOGGER.exception("%s: recording the daily statistics failed", self.entry.title)
             return
         self._schedule_stats_save()
+
+    # ---- energy ledger (0.11.0)
+
+    def _ledger_power(self) -> float | None:
+        """Electrical power for the ledger: fresh external meter, else the power module (W)."""
+        external = _num(self.tracker.capabilities.get("adlar_external_power"))
+        if external is not None and external >= 0:
+            return external
+        if not self.full or not self.coordinator.connected:
+            return None
+        if self.coordinator.get_value("power_module") == "none":
+            return None  # no power module: DPS 104 is not a measurement
+        power = _num(self.coordinator.get_value("electric_power"))
+        return power if power is not None and power >= 0 else None
+
+    def _ledger_use(self) -> tuple[bool, Use]:
+        """Return (unit switched on, use) from the operating mode (combined: space heating)."""
+        climate = self.profile.climate
+        if climate is None:
+            return True, "hot_water"
+        power, comp = mode_state(self.coordinator, climate.mode, climate.power_dp)
+        if comp is None:
+            return power, "space_heating"
+        if comp.space == "cool":
+            return power, "cooling"
+        if comp.space is None and comp.dhw:
+            return power, "hot_water"
+        return power, "space_heating"
+
+    def _ledger_heat_w(self, now_ms: float, power: float | None) -> tuple[float | None, bool]:
+        """(thermal power W, estimated) while the compressor runs (Aurora)."""
+        get = self.coordinator.get_value
+        flow = self.fresh_external(SOURCE_FLOW, now_ms)
+        if flow is None:
+            flow = _num(get("water_flow"))
+        inlet, outlet = _num(get("inlet_temperature")), _num(get("outlet_temperature"))
+        if flow is not None and inlet is not None and outlet is not None:
+            return (heat_power_w(flow, inlet, outlet) if flow > 0 else 0.0), False
+        cop = _num(self.values.get("cop"))
+        if flow is None and cop is not None and cop > 0 and power is not None and power > 0:
+            return cop * power, True  # no flow known: estimate from the instantaneous COP
+        return None, False
+
+    def _ledger_sample(self, now_ms: float) -> LedgerSample | None:
+        """Return what the heat pump does now (None: unknown, the next interval is skipped)."""
+        power = self._ledger_power()
+        if self.full:
+            if not self.coordinator.connected:
+                return None
+            on, use = self._ledger_use()
+            defrost = self._defrosting()
+            running = on and (bool(self.coordinator.compressor_running()) or defrost)
+            heat_w, estimated = (None, False)
+            if running and use != "cooling":
+                heat_w, estimated = self._ledger_heat_w(now_ms, power)
+            return LedgerSample(
+                power_w=power,
+                use=use,
+                running=running,
+                defrost=defrost,
+                heat_w=heat_w,
+                heat_estimated=estimated,
+            )
+        if not self.external_power_configured or power is None:
+            return None  # Fjord without a meter: the interval energy is booked when counted
+        state = self.coordinator.get_value(HW_COMPRESSOR_STATE_KEY)
+        heater = self.coordinator.get_value("heater_running") is True
+        running = state in HW_COMPRESSOR_HEATING or heater
+        return LedgerSample(power_w=power, use="hot_water", running=running, discrete_heat=True)
+
+    def _extra_power(self) -> float | None:
+        """Sum of the system's extra power sensors (W); None when none reports."""
+        total: float | None = None
+        for entity_id in self.settings.get(SYSTEM_EXTRA_POWER) or []:
+            value = read_state(self.hass, SOURCE_POWER, self.hass.states.get(entity_id))
+            if value is not None:
+                total = (total or 0.0) + value
+        return total
+
+    @callback
+    def _ledger_tick(self, _now: datetime | None = None) -> None:
+        now_ms = _now_ms()
+        try:
+            self.ledger.sample(now_ms, self.tz, self._ledger_sample(now_ms))
+            if self.extra_ledger is not None:
+                extra = self._extra_power()
+                self.extra_ledger.sample(
+                    now_ms, self.tz, LedgerSample(power_w=extra) if extra is not None else None
+                )
+            publish = not 0 <= now_ms - self._ledger_published_ms < LEDGER_PUBLISH_INTERVAL_MS
+            if publish:
+                self._publish_ledger(now_ms)
+        except Exception:
+            _LOGGER.exception("%s: updating the energy ledger failed", self.entry.title)
+            return
+        self._schedule_history_save()
+        if publish:
+            # every 5 min, not every 30 s: the COP attributes change on every running tick
+            self._ledger_published_ms = now_ms
+            self._notify()
+
+    def system_ledgers(self) -> tuple[list[tuple[str, EnergyLedger]], list[str]]:
+        """((title, ledger) of every loaded entry that measures heat, titles left out).
+
+        The extra power ledger of this entry is included (title ``""``) when configured.
+        """
+        included: list[tuple[str, EnergyLedger]] = []
+        excluded: list[str] = []
+        for entry in self.hass.config_entries.async_loaded_entries(DOMAIN):
+            smart = getattr(getattr(entry, "runtime_data", None), "smart", None)
+            if not isinstance(smart, SmartManager):
+                continue
+            if GROUP_LEDGER in smart.groups:
+                included.append((entry.title, smart.ledger))
+            else:
+                excluded.append(entry.title)
+        if self.extra_ledger is not None and self.settings.get(SYSTEM_EXTRA_POWER):
+            included.append(("", self.extra_ledger))
+        return included, excluded
+
+    def system_totals(self, now_ms: float, hours: int) -> LedgerTotals:
+        """Return the combined ledger totals of the system over a window."""
+        totals = LedgerTotals()
+        for _title, ledger in self.system_ledgers()[0]:
+            totals = totals + ledger.totals(now_ms, self.tz, hours)
+        return totals
+
+    def _publish_ledger(self, now_ms: float) -> None:
+        if GROUP_LEDGER not in self.groups:
+            return
+
+        def r2(value: float | None) -> float | None:
+            return js_round_to(value, 2) if value is not None else None
+
+        for name, hours in WINDOW_HOURS.items():
+            totals = self.ledger.totals(now_ms, self.tz, hours)
+            self.values[f"cop_{name}"] = r2(totals.cop)
+            self.attrs[f"cop_{name}"] = totals.attributes()
+            if name == "7d" and GROUP_LEDGER_SPLIT in self.groups:
+                self.values["space_heating_cop_7d"] = r2(totals.space_heating_cop)
+                self.attrs["space_heating_cop_7d"] = {
+                    "heat_kwh": js_round_to(totals.heat_sh, 3),
+                    "electricity_kwh": js_round_to(totals.space_heating_electricity, 3),
+                }
+                self.values["dhw_cop_7d"] = r2(totals.hot_water_cop)
+                self.attrs["dhw_cop_7d"] = {
+                    "heat_kwh": js_round_to(totals.heat_dhw, 3),
+                    "electricity_kwh": js_round_to(totals.hot_water_electricity, 3),
+                }
+        if GROUP_HEAT_PRODUCED in self.groups:
+            self.values["heat_produced"] = js_round_to(self.ledger.heat_produced_kwh, 3)
+        if GROUP_SYSTEM_COP not in self.groups:
+            return
+        included, excluded = self.system_ledgers()
+        devices = [title for title, _ledger in included if title]
+        for name, hours in WINDOW_HOURS.items():
+            totals = LedgerTotals()
+            extra = 0.0
+            for title, ledger in included:
+                part = ledger.totals(now_ms, self.tz, hours)
+                totals = totals + part
+                if not title:
+                    extra = part.electricity
+            self.values[f"system_cop_{name}"] = r2(totals.cop)
+            self.attrs[f"system_cop_{name}"] = {
+                **totals.attributes(),
+                "extra_electricity_kwh": js_round_to(extra, 3),
+                "devices": devices,
+                "not_included": excluded,
+            }
 
     def cold_minutes_last_day(self, now_ms: float) -> float | None:
         """Longest time a heated room was > 0.5 °C below target on the previous local day."""
@@ -1567,7 +1813,7 @@ class SmartManager:
     def _add_rolling(self, result: COPResult, data: COPDataSources, now_ms: float) -> None:
         if not result.cop or result.cop <= 0 or not math.isfinite(result.cop):
             return
-        running = bool(parse_bool(self.coordinator.get_raw(27)))
+        running = bool(self.coordinator.compressor_running())
         # keep the runtime tracker and the idle detection current on every COP result
         runtime = self._runtime.minutes(running, now_ms)
         self._last_cop_point_time = now_ms
@@ -1597,7 +1843,7 @@ class SmartManager:
     def _idle_tick(self, _now: datetime | None = None) -> None:
         """device.ts handleIdlePeriodTracking: zero-COP points while the compressor idles."""
         now_ms = _now_ms()
-        running = bool(parse_bool(self.coordinator.get_raw(27)))
+        running = bool(self.coordinator.compressor_running())
         since = now_ms - self._last_cop_point_time if self._last_cop_point_time > 0 else 0
         if running or since <= IDLE_COP_AFTER_MS:
             return
@@ -1872,7 +2118,7 @@ class SmartManager:
             outdoor_temp=self.outdoor_with_fallback(now_ms),
             power_w=measurement.value if measurement is not None else None,
             cop=self.values.get("cop"),
-            compressor_on=parse_bool(self.coordinator.get_raw(27)),
+            compressor_on=self.coordinator.compressor_running(),
             heating_mode=mode if isinstance(mode, str) else None,
             defrost_active=parse_bool(self.coordinator.get_raw(33)),
             indoor_staleness=self.indoor_staleness(now_ms),
@@ -2029,7 +2275,7 @@ class SmartManager:
             "measure_temperature.top_temp_f": get("low_pressure_temperature"),
             "measure_temperature.bottom_temp_f": get("condenser_temperature"),
             "measure_water": get("water_flow"),
-            "adlar_state_compressor_state": parse_bool(self.coordinator.get_raw(27)),
+            "adlar_state_compressor_state": self.coordinator.compressor_running(),
             "adlar_fault": str(self.coordinator.get_raw(15) or 0),
             "adlar_connection_status": "connected"
             if self.coordinator.connected
@@ -2093,6 +2339,7 @@ class SmartManager:
 
     def _publish_all(self, now_ms: float) -> None:
         self._publish_energy()
+        self._publish_ledger(now_ms)
         if self.full:
             self._publish_defrost(now_ms)
             self._publish_rolling(now_ms)
@@ -2309,6 +2556,16 @@ class SmartManager:
             "adaptive_state": self.controller.state.to_dict() if self.controller else None,
             "curve_autotune": self.controller.autotune_status(now_ms) if self.controller else None,
             "stats_days": len(self.stats.days),
+            "ledger": self.ledger.summary(now_ms, self.tz),
+            "system_cop": {
+                "devices": [title or "extra power" for title, _l in self.system_ledgers()[0]],
+                "windows": {
+                    name: self.system_totals(now_ms, hours).summary()
+                    for name, hours in WINDOW_HOURS.items()
+                },
+            }
+            if GROUP_SYSTEM_COP in self.groups
+            else None,
             "report_last_sent_ms": self.report_last_sent_ms,
             "building_samples": self.sampler.learner.sample_count if self.sampler else None,
             "forecast_received_at": self.advisor.forecast.received_at

@@ -4,6 +4,53 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-05
+
+### Added
+
+- **Energy-based COP.** A new energy ledger books, every 30 seconds, the electricity the heat
+  pump uses (always: running, standby, defrost) and the heat it delivers (Aurora: flow × 4.186 ×
+  outlet − inlet while the compressor runs, negative during a defrost; COP × power as an
+  estimate without a flow reading; Fjord: the accepted hot water cycles), per hour for 35 days.
+  New sensors *COP (24 hours / 7 days / 30 days)* = heat ÷ electricity incl. standby and
+  defrost (cooling excluded; unavailable below 0.1 kWh), *Space heating COP* and *Hot water COP
+  (7 days)* on an Aurora with a hot water tank, and *Heat produced* (kWh, `total_increasing`,
+  for the Energy dashboard). The existing COP, daily / weekly / monthly COP and SCOP sensors are
+  unchanged.
+- **System COP** (*System COP 24 hours / 7 days / 30 days*, on the first Aurora): every Adlar
+  heat pump that measures heat together, plus the new source option *Extra power of the heating
+  system* (power sensors such as circulation pumps or a backup heater).
+- Weekly report and Insights use the ledger: the week's COP and heat (standby and defrost
+  included), space heating / hot water COP, system COP, standby electricity and a COP per day;
+  the Insights tab gets an *Efficiency (COP)* card with a COP-per-day chart. New websocket
+  command `adlar_heatpump/hub/cop` (`days` 1–35). Weeks before the upgrade keep the old figure.
+- Diagnostics include a ledger summary and the system COP.
+- Heating hub: the *Radiator valve does not respond* warning shows since when and when the TRV
+  was last heard of (*last seen* from a Zigbee2MQTT last-seen sensor, else *last report* of the
+  climate entity).
+
+### Changed
+
+- The TRV write back-off is saved (hub Store version 6): a restart during an outage no longer
+  logs the first-failure warning again; only an outage that starts after a successful write does.
+- The COP history Store is version 3 (the ledger is added empty; it starts counting at the
+  upgrade).
+- The weekly report summary says "COP" instead of "SCOP".
+- The COP sensors (24 hours / 7 days / 30 days, heat produced, system COP) are republished every
+  5 minutes, not on every 30-second ledger step, to keep state writes and recorder rows down.
+
+### Fixed
+
+- **Compressor running state on the Aurora.** DPS 27 (*Compressor*) can stay on while the
+  compressor is stopped (seen on a live unit: on all day while the frequency dropped to 0 Hz
+  between runs). "Compressor running" is now the compressor frequency > 0 whenever the device
+  reports a frequency, and DPS 27 only without one, everywhere it is used: the heating hub's
+  compressor starts and the cycle guard (it reported 0 starts and could never engage), the daily
+  statistics' starts and run times (weekly report), the energy ledger's running / heat gating,
+  the rolling COP and its idle tracking, the building model, the performance report and the
+  climate entity's action (idle instead of heating between runs). The *Compressor* binary sensor
+  still shows DPS 27 as the device reports it.
+
 ## [0.10.0] - 2026-12-05
 
 ### Added

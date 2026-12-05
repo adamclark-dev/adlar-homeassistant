@@ -45,7 +45,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from .profiles import DpsValueError, Profile, decode, dhw_enabled, encode
-from .profiles.base import IntervalEnergyDef, scale_number
+from .profiles.base import IntervalEnergyDef, parse_bool, scale_number
 from .tuya_client import TuyaClientError, TuyaErrorKind, TuyaLocalClient
 
 if TYPE_CHECKING:
@@ -223,6 +223,36 @@ class AdlarCoordinator(DataUpdateCoordinator[dict[int, Any]]):
         if defn is None:
             return None
         return decode(defn, self.dps.get(defn.dp))
+
+    def compressor_running(self) -> bool | None:
+        """Whether the compressor runs: frequency > 0 when a frequency is reported, else the flag.
+
+        The Aurora's DPS 27 (*compressor*) can stay on while the compressor is stopped (seen
+        on a live unit: it never left on while the frequency, DPS 20, dropped to 0 Hz between
+        runs), so the frequency wins whenever the device reports one (0.11.0 fix). Without a
+        frequency the climate definition's compressor DPS is used; None when neither is known.
+        """
+        frequency = self.get_value("compressor_frequency")
+        if (
+            isinstance(frequency, int | float)
+            and not isinstance(frequency, bool)
+            and math.isfinite(frequency)
+        ):
+            return frequency > 0
+        climate = self.profile.climate
+        if climate is None or climate.compressor_dp is None:
+            return None
+        return parse_bool(self.dps.get(climate.compressor_dp))
+
+    @property
+    def compressor_dps(self) -> frozenset[int]:
+        """DPS whose change can change :meth:`compressor_running`."""
+        dps: set[int] = set()
+        if (frequency := self.profile.find("compressor_frequency")) is not None:
+            dps.add(frequency.dp)
+        if self.profile.climate is not None and self.profile.climate.compressor_dp is not None:
+            dps.add(self.profile.climate.compressor_dp)
+        return frozenset(dps)
 
     def has_dp(self, dp: int) -> bool:
         """Whether entities for this DPS should be created on this device."""

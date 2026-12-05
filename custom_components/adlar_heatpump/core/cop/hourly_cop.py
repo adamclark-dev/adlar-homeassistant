@@ -180,14 +180,18 @@ class HourlyCopAccumulator:
 
 
 def migrate_history(old_version: int, data: Any) -> dict[str, Any]:
-    """Migrate the COP history Store data to the current version (2).
+    """Migrate the COP history Store data to the current version (3).
 
     v1 -> v2 (0.9.1): the SCOP history (built from biased instantaneous hourly samples) and the
     old sampling timestamp are dropped once; the rolling COP is kept.
+    v2 -> v3 (0.11.0): an empty energy ledger (:mod:`..energy.ledger`) is added; it starts
+    counting at the upgrade (nothing can be reconstructed from the sampled history).
     """
     result: dict[str, Any] = dict(data) if isinstance(data, Mapping) else {}
     if old_version < 2:
         result.pop("scop", None)
         result.pop("last_scop_sample", None)
         result.pop("scop_hour", None)
+    if old_version < 3:
+        result.setdefault("ledger", {"buckets": [], "heat_produced_kwh": 0.0})
     return result

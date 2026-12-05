@@ -8,8 +8,8 @@ from typing import Final
 from ..const import DOMAIN
 
 # 2: schedules, presence, holiday (0.7.0); 3: learning (0.8.0); 4: rooms from areas (0.9.0);
-# 5: TRV external sensor, compressor cycles and cycle guard (0.10.0)
-HUB_STORE_VERSION: Final = 5
+# 5: TRV external sensor, compressor cycles and cycle guard (0.10.0); 6: TRV back-off (0.11.0)
+HUB_STORE_VERSION: Final = 6
 HUB_SAVE_DELAY: Final = 2  # seconds (debounced Store writes)
 EVALUATE_DELAY: Final = 1.0  # seconds after a watched entity changed
 FIRST_EVALUATE_DELAY: Final = 15.0  # seconds after start (other integrations still loading)

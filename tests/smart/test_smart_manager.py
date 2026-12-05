@@ -111,7 +111,7 @@ async def test_fjord_energy_only(hass: HomeAssistant, fjord_fake: FakeTuya) -> N
     manager = _manager(entry)
     assert not manager.full
     assert manager.controller is None and manager.sampler is None
-    assert manager.groups == {"energy", "cost", "hot_water_cop"}
+    assert manager.groups == {"energy", "cost", "hot_water_cop", "ledger"}
     assert hass.states.get(entity_id(hass, "sensor", "measured_power")).state == "800.0"
     entity_id(hass, "sensor", "external_energy_daily")
     entity_id(hass, "button", "reset_external_energy_daily")
@@ -414,7 +414,7 @@ async def test_history_store_migration_drops_scop(
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     stored = hass_storage[history_store_key(entry.entry_id)]
-    assert stored["version"] == 2
+    assert stored["version"] == 3
     assert stored["data"]["scop"]["dailyData"] == []
     assert "last_scop_sample" not in stored["data"]
     assert "scop_hour" in stored["data"]

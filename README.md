@@ -168,7 +168,9 @@ Aurora II (most diagnostic entities are disabled by default):
 - **Binary sensors** — fault, compressor, defrost, backwater.
 - **Selects** — operating mode, water control mode, heating and hot water curves, power module.
 - **Smart sensors** — COP, COP method, daily/weekly/monthly COP, COP trend, SCOP and its data
-  quality, measured power, external energy (total/today), energy cost (hour/day), current/next
+  quality, energy-based COP over 24 hours / 7 days / 30 days, space heating and hot water COP
+  (7 days, with a hot water tank), *Heat produced*, system COP (see
+  [COP figures](#cop-figures-what-each-one-includes)), measured power, external energy (total/today), energy cost (hour/day), current/next
   price, price category, 4 h/24 h price average, cheapest block start, savings potential,
   building model parameters and confidence, building insights, forecast advice, optimal delay,
   adaptive control status, simulated target, **recommended setpoint**, indoor temperature,
@@ -203,7 +205,9 @@ Fjord Pro / Fjord I/II:
   protection): the water at the taps can be very hot for a while.
 - **Numbers** — differentials, electric heater setpoint, PV setpoints, vacation days.
 - **Hot water efficiency (estimate)** — *Hot water COP (last cycle)*, *Hot water COP (7 days)*
-  and *Hot water heat delivered*, see [Fjord hot water efficiency](#fjord-hot-water-efficiency-estimate).
+  and *Hot water heat delivered*, see [Fjord hot water efficiency](#fjord-hot-water-efficiency-estimate),
+  and the energy-based *COP (24 hours / 7 days / 30 days)*, see
+  [COP figures](#cop-figures-what-each-one-includes).
 
 New Fjord installations hide entities that are rarely needed: the differentials, the PV setpoints
 and differentials, probes 2–4, the auxiliary, heat pump, circulation pump and fan states, and the
@@ -247,6 +251,44 @@ figure (the heat left the tank); the temperature is reported in whole degrees, s
 are less accurate; standby losses are ignored. Treat it as a trend indicator, not a measurement.
 Cycles that were running during a restart are skipped. Aurora II has a real COP calculation and
 does not get these sensors.
+
+## COP figures: what each one includes
+
+| Sensor | What it is |
+| --- | --- |
+| *COP* | Instantaneous, every 30 s while the compressor runs (best available method). |
+| *Daily / Weekly / Monthly COP*, *SCOP* | Averages of COP results while the compressor runs; idle time, standby and most of a defrost are not in them. Unchanged. |
+| *COP (24 hours / 7 days / 30 days)* (0.11.0) | **Heat delivered ÷ all electricity used** over the window: standby, defrost and short runs included, cooling excluded. Attributes: heat, electricity, defrost heat, standby, estimated heat (kWh) and hours with data. Unavailable while the window has less than 0.1 kWh of electricity. |
+| *Space heating COP (7 days)*, *Hot water COP (7 days, heat pump)* | The same split by use (Aurora with a hot water tank); standby is shared in proportion to each use's electricity. |
+| *System COP (24 hours / 7 days / 30 days)* | All Adlar heat pumps that measure heat together (Aurora + Fjord with the hot water estimate), plus the optional *Extra power of the heating system* sensors (source options: circulation pumps, backup heater). Shown on the first Aurora only. |
+| *Heat produced* | Lifetime heat in kWh (`total_increasing`). |
+
+How it is measured: every 30 seconds the integration books the electrical power (the external
+power meter when it reported within the hour, else the Aurora power module) for the time since
+the last step, and while the compressor runs or defrosts the heat: water flow (the external flow
+meter or the unit's flow sensor) × 4.186 × (outlet − inlet). A defrost takes heat from the water,
+so its heat is negative and lowers the figure, as it should. Without a flow reading the heat is
+estimated as instantaneous COP × power (shown as *estimated heat*). Gaps over two minutes (Home
+Assistant stopped, the unit offline) and running time without a known power or heat are not
+counted at all, so they do not distort the ratio. The operating mode sets the use: hot water
+only counts as hot water, cooling modes are left out, and every other mode counts as space
+heating (the Aurora does not report which side a combined heating + hot water mode is serving).
+Hourly figures are kept 35 days; they start at the upgrade to 0.11.0.
+
+Fjord: electricity is the compressor + heater energy the unit reports per 15 minutes (with an
+external power meter: the meter, standby included); heat is the heat of the accepted hot water
+cycles (the same as *Hot water heat delivered*). Rejected cycles (electric heater, hot water
+drawn while heating) count their electricity but no heat, so the Fjord figure is a lower bound.
+
+Heat meter caveat: the Aurora's inlet and outlet temperatures are whole degrees and the flow is
+whole litres per minute, so at a 4 K spread one degree of rounding is up to 25 % of a single
+reading. Over hours the rounding mostly averages out, but treat a change of a few tenths in the
+COP as noise. With a calibrated heat meter, use its energy instead.
+
+**Heat produced in the Energy dashboard.** *Heat produced* (Aurora) and *Hot water heat
+delivered* (Fjord) are energy sensors with `total_increasing`. Add them under **Settings →
+Dashboards → Energy** as an individual device (or with a custom energy card) to see the heat
+next to the electricity; do not add them as grid consumption.
 
 ## Cheap hours and the hot water blueprint
 
@@ -488,7 +530,17 @@ electricity, else "All good". The daily statistics behind it are recorded every 
 for 60 days. Under *Weekly report* in the settings choose who gets it (nobody, a Home Assistant
 notification or a `notify.*` action such as the mobile app, which opens the tab when tapped) and
 the day and time (default Sunday 18:00); the event `weekly_report` fires every week with the
-summary, SCOP, cost and the recommendation.
+summary, SCOP, cost and the recommendation. Since 0.11.0 the week's COP and heat come from the
+energy ledger (heat ÷ all electricity, standby and defrost included, see
+[COP figures](#cop-figures-what-each-one-includes)) with space heating and hot water COP and the
+system COP; weeks before the upgrade keep the old estimate. The Insights tab has an *Efficiency
+(COP)* card with the 24-hour, 7-day and 30-day figures and a COP-per-day chart.
+
+**Radiator valves that do not respond.** A TRV whose setpoint writes fail is retried after 1, 2,
+4 … up to 30 minutes and the panel warns *not responding since HH:MM (last report HH:MM)*: the
+last report is when the TRV's integration last updated its state; with Zigbee2MQTT's *Last
+seen* sensor enabled it shows *last seen* instead. The back-off survives a restart, so an
+ongoing outage is logged once.
 
 **Control precedence.** The hub never competes with adaptive control for the setpoint:
 

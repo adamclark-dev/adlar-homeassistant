@@ -141,6 +141,12 @@ export const intervals = (
 export const localDayStart = (daysAgo: number, now = new Date()): Date =>
   new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo);
 
+/** "2026-12-06" -> local midnight (epoch ms). */
+export const isoDayStart = (iso: string): number => {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1).getTime();
+};
+
 const dayKey = (d: Date): string => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 
 export interface DayValue {

@@ -12,7 +12,7 @@ from custom_components.adlar_heatpump.core.hub.cycling import CompressorCycles
 from custom_components.adlar_heatpump.hub.const import COMPRESSOR_STARTS_KEY
 from custom_components.adlar_heatpump.hub.manager import HubManager, _now_ms
 
-from ..conftest import DEVICE_ID, FakeTuya, make_entry, setup_entry
+from ..conftest import DEVICE_ID, FakeTuya, make_entry, setup_entry, wait_for
 
 TRV = "climate.living_trv"
 SENSOR = "sensor.living_temperature"
@@ -199,3 +199,31 @@ async def test_compressor_starts_sensor_and_tracking(
 
     # persisted
     assert hub._data_to_save()["cycles"]["running"] is True
+
+
+async def test_compressor_frequency_wins_over_stuck_dps_27(
+    hass: HomeAssistant, aurora_fake: FakeTuya
+) -> None:
+    """DPS 27 stays on (live Aurora): starts / stops come from the frequency (0.11.0 fix)."""
+    entry = make_entry("aurora")
+    await setup_entry(hass, entry)
+    hub = entry.runtime_data.hub
+    assert isinstance(hub, HubManager)
+    coordinator = hub.coordinator
+    smart = entry.runtime_data.smart
+    assert smart is not None
+
+    for frequency in (0, 45, 0, 52, 0):
+        aurora_fake.push({20: frequency, 27: True})
+        await wait_for(lambda f=frequency: coordinator.get_raw(20) == f)
+        await hass.async_block_till_done()
+        assert coordinator.compressor_running() is (frequency > 0)
+        assert hub._compressor_running() is (frequency > 0)
+        assert smart.stats.running is (frequency > 0)  # daily statistics observe the same
+    assert hub.cycles.starts_between(_now_ms() - 60_000, _now_ms() + 1) == 2
+
+    # no frequency reported: DPS 27 is the fallback
+    coordinator.data.pop(20)
+    assert coordinator.compressor_running() is True
+    coordinator.data[27] = False
+    assert coordinator.compressor_running() is False

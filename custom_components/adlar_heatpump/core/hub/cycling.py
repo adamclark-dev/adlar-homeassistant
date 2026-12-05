@@ -1,7 +1,8 @@
 """Compressor cycle tracker and cycle guard (new in 0.10.0, no TypeScript original).
 
 :class:`CompressorCycles` records compressor runs from the heat pump's *compressor running*
-state (or compressor frequency > 0): completed runs ``(start_ms, end_ms)`` of the last 48 hours
+state (since 0.11.0 the compressor frequency > 0, DPS 27 only without a frequency: see
+``AdlarCoordinator.compressor_running``): completed runs ``(start_ms, end_ms)`` of the last 48 hours
 (at most :data:`MAX_RUNS`), the current run and the current off period. A run whose start was
 not seen (the compressor already ran at the first observation) is not recorded. After a gap
 of more than :data:`OBSERVATION_GAP_MS` without observations (Home Assistant was stopped) an

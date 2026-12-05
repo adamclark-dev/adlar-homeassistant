@@ -13,6 +13,15 @@ before, from the :class:`~.daily_stats.DailyStats` of the heat pump and of the w
   (electricity, heat of accepted hot water cycles, hot water COP, heater electricity);
 * **one** recommendation (:func:`recommend`), the first rule that matches, comfort first.
 
+0.11.0: with an energy ledger (:mod:`..energy.ledger`) the week's ``scop`` and ``heat_kwh`` (and
+the per-day ``cop``) are Σheat ÷ Σelectricity of the ledger, standby and defrost included
+(``cop_source`` ``ledger``), as soon as the week has at least 0.5 kWh of ledger electricity;
+older weeks keep the daily statistics' figure (electricity × instantaneous COP while running,
+``cop_source`` ``daily_stats``). Added: ``space_heating_cop`` / ``hot_water_cop`` (only with
+the split), ``standby_kwh``, ``defrost_heat_kwh`` and the house-level ``system_cop`` (every
+ledger passed in ``system_ledgers``); water heaters get ``ledger_cop`` from their own ledger.
+The electricity and cost stay those of the daily statistics (the energy meter).
+
 Also here: validation of the delivery settings (``report_notify`` / ``report_day`` /
 ``report_time``, used by the hub settings), the delivery schedule (:func:`report_due`) and
 the short text summary (:func:`summary_text`). Time is injected (epoch ms + ``tzinfo``).
@@ -27,9 +36,10 @@ import re
 from statistics import median
 from typing import Any, Final
 
+from ..energy.ledger import EnergyLedger, LedgerTotals
 from ..hub.errors import HubValidationError
 from ..util.jscompat import js_round_to
-from .daily_stats import HOUSE, DailyStats, Day, local_date
+from .daily_stats import HOUSE, DailyStats, Day, day_start_ms, local_date
 
 WEEK_DAYS: Final = 7
 MAX_WEEKS_BACK: Final = 7
@@ -52,6 +62,7 @@ CHEAP_SHARE_MIN_PCT: Final = 30.0
 INTEGRAL_HIGH_C: Final = 1.0
 HEATER_SHARE_MAX_PCT: Final = 10.0
 MIN_ROOM_MINUTES: Final = 60.0  # a room needs an hour of heated data to be judged
+MIN_LEDGER_WEEK_KWH: Final = 0.5  # ledger electricity a week needs to replace the old SCOP
 
 _NOTIFY = re.compile(r"^notify\.[a-z0-9_]+$")
 _TIME = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -127,6 +138,7 @@ class WaterHeaterInput:
 
     title: str
     stats: DailyStats
+    ledger: EnergyLedger | None = None
 
 
 @dataclass(slots=True)
@@ -160,7 +172,13 @@ def week_bounds(now_ms: float, tz: tzinfo, weeks_back: int) -> tuple[date, date]
     return last - timedelta(days=WEEK_DAYS - 1), last
 
 
-def week_metrics(days: Sequence[Day]) -> dict[str, Any]:
+def week_metrics(
+    days: Sequence[Day],
+    ledger: LedgerTotals | None = None,
+    *,
+    split: bool = False,
+    system: LedgerTotals | None = None,
+) -> dict[str, Any]:
     """Totals and means of a week (see the module docstring)."""
     t = _Totals()
     for d in days:
@@ -183,11 +201,23 @@ def week_metrics(days: Sequence[Day]) -> dict[str, Any]:
         t.runs.extend(d.runs)
         t.defrost += d.defrost_minutes
     scop = t.heat / t.cop_kwh if t.cop_kwh >= 0.5 else None
+    use_ledger = ledger is not None and ledger.electricity >= MIN_LEDGER_WEEK_KWH
+    if ledger is not None and use_ledger:
+        scop = ledger.cop
+        t.heat = ledger.heat
     return {
         "days": t.days,
         "electricity_kwh": _r(t.electricity, 2),
         "heat_kwh": _r(t.heat, 2),
         "scop": _r(scop),
+        "cop_source": "ledger" if use_ledger else "daily_stats",
+        "space_heating_cop": _r(ledger.space_heating_cop)
+        if ledger and use_ledger and split
+        else None,
+        "hot_water_cop": _r(ledger.hot_water_cop) if ledger and use_ledger and split else None,
+        "standby_kwh": _r(ledger.elec_idle, 2) if ledger and use_ledger else None,
+        "defrost_heat_kwh": _r(ledger.defrost_heat, 2) if ledger and use_ledger else None,
+        "system_cop": _r(system.cop) if system is not None else None,
         "cost": _r(t.cost, 2) if t.priced_kwh > 0 else None,
         "cost_per_kwh_heat": _r(t.cost / t.heat, 3) if t.heat >= 1 and t.priced_kwh > 0 else None,
         "cheap_share_pct": _r(100 * t.cheap_kwh / t.priced_kwh, 1) if t.priced_kwh >= 0.5 else None,
@@ -233,7 +263,7 @@ def room_table(days: Sequence[Day]) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda row: str(row["name"]).lower())
 
 
-def water_heater_metrics(days: Sequence[Day]) -> dict[str, Any]:
+def water_heater_metrics(days: Sequence[Day], ledger: LedgerTotals | None = None) -> dict[str, Any]:
     """Electricity, hot water heat / COP and heater electricity of a water heater week."""
     electricity = sum(d.electricity_kwh for d in days)
     heater = sum(d.heater_kwh for d in days)
@@ -247,6 +277,7 @@ def water_heater_metrics(days: Sequence[Day]) -> dict[str, Any]:
         "heater_kwh": _r(heater, 2),
         "heater_share_pct": _r(100 * heater / electricity, 1) if electricity >= 0.5 else None,
         "cost": _r(sum(d.cost for d in days), 2),
+        "ledger_cop": _r(ledger.cop) if ledger is not None else None,
     }
 
 
@@ -358,6 +389,9 @@ def build_weekly_report(
     context: ReportContext | None = None,
     curve_log: Sequence[Mapping[str, Any]] = (),
     water_heaters: Sequence[WaterHeaterInput] = (),
+    ledger: EnergyLedger | None = None,
+    ledger_split: bool = False,
+    system_ledgers: Sequence[EnergyLedger] = (),
 ) -> dict[str, Any]:
     """Build the report JSON (see the module docstring)."""
     context = context or ReportContext()
@@ -366,8 +400,33 @@ def build_weekly_report(
     prev_first, prev_last = week_bounds(now_ms, tz, weeks_back + 1)
     days = stats.days_between(first, last)
     prev_days = stats.days_between(prev_first, prev_last)
-    current = week_metrics(days)
-    previous = week_metrics(prev_days)
+
+    def span(a: date, b: date) -> tuple[float, float]:
+        return day_start_ms(a, tz), day_start_ms(b + timedelta(days=1), tz)
+
+    def ledger_totals(source: EnergyLedger | None, a: date, b: date) -> LedgerTotals | None:
+        return source.totals_between(*span(a, b)) if source is not None else None
+
+    def system_totals(a: date, b: date) -> LedgerTotals | None:
+        if not system_ledgers:
+            return None
+        totals = LedgerTotals()
+        for source in system_ledgers:
+            totals = totals + source.totals_between(*span(a, b))
+        return totals
+
+    current = week_metrics(
+        days,
+        ledger_totals(ledger, first, last),
+        split=ledger_split,
+        system=system_totals(first, last),
+    )
+    previous = week_metrics(
+        prev_days,
+        ledger_totals(ledger, prev_first, prev_last),
+        split=ledger_split,
+        system=system_totals(prev_first, prev_last),
+    )
     rooms = room_table(days)
     prev_rooms = {row["id"]: row for row in room_table(prev_days)}
     for row in rooms:
@@ -377,14 +436,26 @@ def build_weekly_report(
     by_date = {d.date: d for d in days}
     daily = []
     for offset in range(WEEK_DAYS):
-        key = (first + timedelta(days=offset)).isoformat()
+        day_date = first + timedelta(days=offset)
+        key = day_date.isoformat()
         day = by_date.get(key)
-        daily.append(day.summary() if day is not None else {"date": key})
+        row = day.summary() if day is not None else {"date": key}
+        day_ledger = ledger_totals(ledger, day_date, day_date)
+        if day_ledger is not None and (cop := day_ledger.cop) is not None:
+            row["cop"] = _r(cop)
+            row["heat_kwh"] = _r(day_ledger.heat, 3)
+        daily.append(row)
     heaters = [
         {
             "title": heater.title,
-            "current": water_heater_metrics(heater.stats.days_between(first, last)),
-            "previous": water_heater_metrics(heater.stats.days_between(prev_first, prev_last)),
+            "current": water_heater_metrics(
+                heater.stats.days_between(first, last),
+                ledger_totals(heater.ledger, first, last),
+            ),
+            "previous": water_heater_metrics(
+                heater.stats.days_between(prev_first, prev_last),
+                ledger_totals(heater.ledger, prev_first, prev_last),
+            ),
             "days": [
                 d.summary()
                 if (d := heater.stats.get(first + timedelta(days=i)))
@@ -435,9 +506,14 @@ def summary_text(report: Mapping[str, Any], title: str) -> str:
         lines.append("No data recorded for this week yet.")
     else:
         lines.append(
-            f"SCOP {_fmt(cur['scop'], digits=2)} (previous week {_fmt(prev['scop'], digits=2)}), "
+            f"COP {_fmt(cur['scop'], digits=2)} (previous week {_fmt(prev['scop'], digits=2)}), "
             f"electricity {_fmt(cur['electricity_kwh'], ' kWh')}, heat {_fmt(cur['heat_kwh'], ' kWh')}"
         )
+        if cur.get("system_cop") is not None:
+            lines.append(
+                f"System COP (all heat pumps) {_fmt(cur['system_cop'], digits=2)} "
+                f"(previous week {_fmt(prev.get('system_cop'), digits=2)})"
+            )
         if cur["cost"] is not None:
             lines.append(
                 f"Cost {_fmt(cur['cost'], digits=2)} (previous week {_fmt(prev['cost'], digits=2)}), "

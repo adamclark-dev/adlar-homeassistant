@@ -116,7 +116,7 @@ class AdlarClimate(AdlarEntity, ClimateEntity):
             return HVACAction.OFF
         if self._def.compressor_dp is None:
             return None
-        if not parse_bool(self.coordinator.get_raw(self._def.compressor_dp)):
+        if not self.coordinator.compressor_running():
             return HVACAction.IDLE
         if self._def.defrost_dp is not None and parse_bool(
             self.coordinator.get_raw(self._def.defrost_dp)

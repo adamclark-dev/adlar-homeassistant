@@ -204,7 +204,8 @@
               "wind_speed_entity": "Windgeschwindigkeit",
               "solar_power_entity": "Leistung der Solaranlage (W)",
               "solar_radiation_entity": "Sonnenstrahlung (W/m²)",
-              "electricity_price_entity": "Strompreis"
+              "electricity_price_entity": "Strompreis",
+              "system_extra_power_entities": "Zusätzliche Leistung des Heizsystems (System-COP)"
             },
             "data_description": {
               "indoor_temperature_entity": "Raumtemperatursensor für die adaptive Regelung und das Gebäudemodell (ersetzt den Flow 'Raumtemperatur senden').",
@@ -214,7 +215,8 @@
               "wind_speed_entity": "Optionale Windgeschwindigkeit für die Windkorrektur; m/s und andere Einheiten werden in km/h umgerechnet.",
               "solar_power_entity": "Optionale PV-Erzeugung, wird mit der Größe der Solaranlage in Sonnenstrahlung umgerechnet.",
               "solar_radiation_entity": "Optionaler Globalstrahlungssensor für das Gebäudemodell.",
-              "electricity_price_entity": "Day-Ahead-Preissensor (Nord Pool, ENTSO-e, Octopus Energy, Tibber-ähnliche oder allgemeine Preislisten-Attribute); andernfalls wird nur der Zustand als aktueller Preis verwendet. Wähle für Octopus Energy den Sensor des aktuellen Stromtarifs: Die Tarife von heute und morgen werden aus den zugehörigen Tagestarif-Events gelesen."
+              "electricity_price_entity": "Day-Ahead-Preissensor (Nord Pool, ENTSO-e, Octopus Energy, Tibber-ähnliche oder allgemeine Preislisten-Attribute); andernfalls wird nur der Zustand als aktueller Preis verwendet. Wähle für Octopus Energy den Sensor des aktuellen Stromtarifs: Die Tarife von heute und morgen werden aus den zugehörigen Tagestarif-Events gelesen.",
+              "system_extra_power_entities": "Optionale Leistungssensoren (W oder kW) anderer Teile des Heizsystems, z. B. Umwälzpumpen oder ein elektrischer Heizstab. Ihr Strom wird zum System-COP (alle Adlar-Wärmepumpen zusammen) addiert, der nur bei der ersten Aurora-Wärmepumpe angezeigt wird."
             }
           },
           "cop": {
@@ -1077,6 +1079,33 @@
       },
       "scop_quality": {
         "name": "SCOP-Datenqualität"
+      },
+      "cop_24h": {
+        "name": "COP (24 Stunden)"
+      },
+      "cop_7d": {
+        "name": "COP (7 Tage)"
+      },
+      "cop_30d": {
+        "name": "COP (30 Tage)"
+      },
+      "space_heating_cop_7d": {
+        "name": "COP Raumheizung (7 Tage)"
+      },
+      "dhw_cop_7d": {
+        "name": "COP Warmwasser (7 Tage, Wärmepumpe)"
+      },
+      "system_cop_24h": {
+        "name": "System-COP (24 Stunden)"
+      },
+      "system_cop_7d": {
+        "name": "System-COP (7 Tage)"
+      },
+      "system_cop_30d": {
+        "name": "System-COP (30 Tage)"
+      },
+      "heat_produced": {
+        "name": "Erzeugte Wärme"
       },
       "building_thermal_mass": {
         "name": "Thermische Masse"
