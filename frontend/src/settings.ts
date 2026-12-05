@@ -83,8 +83,9 @@ const PREHEAT_FIELDS: NumberField[] = [
 ];
 
 const PRICE_FIELDS: NumberField[] = [
-  { key: "price_preheat_c", label: "Cheap-hour boost", unit: "°C", min: 0, max: 1, step: 0.1, help: "Added to rooms in comfort or pre-heat during cheap hours (never more than 1 °C above comfort)." },
-  { key: "price_setback_c", label: "Expensive-hour setback", unit: "°C", min: 0, max: 5, step: 0.1, help: "Taken off rooms in eco or away during expensive hours (never below 12 °C or the holiday temperature). Comfort periods are never reduced." },
+  { key: "price_preheat_c", label: "Cheap-hour boost", unit: "°C", min: 0, max: 2, step: 0.1, help: "Extra °C stored in the house during cheap hours (rooms in comfort or pre-heat). 1.0–1.5 °C suits heavy, well-insulated houses." },
+  { key: "price_setback_c", label: "Expensive-hour setback", unit: "°C", min: 0, max: 5, step: 0.1, help: "Taken off rooms in eco or away during expensive hours (never below 12 °C or the holiday temperature)." },
+  { key: "price_comfort_dip_c", label: "Comfort dip in expensive hours", unit: "°C", min: 0, max: 1, step: 0.1, help: "Let comfort rooms drop by up to this much in expensive hours (never below their eco temperature, never during boost or pre-heat). Default 0: comfort is never reduced." },
 ];
 
 const CYCLE_GUARD_FIELDS: NumberField[] = [
@@ -304,6 +305,53 @@ export class AdlarHubSettings extends LitElement {
     }
   }
 
+  /** Octopus Intelligent dispatch entity: auto / none / a binary_sensor (0.12.0). */
+  private _renderDispatch(): TemplateResult {
+    const s = this._settings;
+    const states = this.hass.states;
+    const candidates = Object.keys(states)
+      .filter(
+        (id) =>
+          id.startsWith("binary_sensor.") &&
+          (id.endsWith("_intelligent_dispatching") ||
+            states[id]?.attributes?.["planned_dispatches"] !== undefined),
+      )
+      .sort();
+    const custom = s.dispatch_entity !== "" && s.dispatch_entity !== "none";
+    if (custom && !candidates.includes(s.dispatch_entity)) {
+      candidates.unshift(s.dispatch_entity); // keep a configured entity that is missing right now
+    }
+    const found = this.status?.price?.dispatch_entity ?? null;
+    const help =
+      s.dispatch_entity === ""
+        ? found
+          ? `Found ${found}.`
+          : "No Octopus Intelligent dispatching entity found (needs the Octopus Energy integration)."
+        : s.dispatch_entity === "none"
+          ? "Dispatches are ignored."
+          : "";
+    return html`<div class="field dispatch">
+      <label for="s-dispatch-entity">Octopus Intelligent dispatch</label>
+      <select
+        id="s-dispatch-entity"
+        aria-describedby="s-dispatch-entity-help"
+        @change=${(e: Event) => this._set("dispatch_entity", (e.target as HTMLSelectElement).value)}
+      >
+        <option value="" ?selected=${s.dispatch_entity === ""}>Automatic</option>
+        <option value="none" ?selected=${s.dispatch_entity === "none"}>None</option>
+        ${candidates.map(
+          (id) =>
+            html`<option value=${id} ?selected=${s.dispatch_entity === id}>${id}</option>`,
+        )}
+      </select>
+      <span id="s-dispatch-entity-help" class="hint">
+        While Octopus gives your car charger an extra cheap slot, the whole house pays the cheap
+        rate: the hub treats it as a cheap period and plans pre-heat around planned dispatches.
+        ${help}
+      </span>
+    </div>`;
+  }
+
   /** Weekly report delivery: target, day and local time (0.10.0). */
   private _renderReportDelivery(): TemplateResult {
     const s = this._settings;
@@ -515,11 +563,13 @@ export class AdlarHubSettings extends LitElement {
             })}
           </div>
           <p class="hint">
-            Uses the electricity prices of the heat pump's price settings: pre-heat may start in a
-            cheaper hour, cheap hours add a little warmth and expensive hours lower eco and away
-            rooms. Inactive while no price data is available.
+            Uses the electricity prices of the heat pump's price settings, at their own resolution
+            (half-hour Octopus rates stay half-hourly): cheap periods store heat in the house,
+            pre-heat may start in a cheaper period and expensive periods lower eco and away rooms.
+            Inactive while no price data is available.
           </p>
           <div class="grid">${PRICE_FIELDS.map((f) => this._renderNumber(f))}</div>
+          ${this._renderDispatch()}
         </fieldset>
 
         <fieldset>
@@ -612,6 +662,9 @@ export class AdlarHubSettings extends LitElement {
       }
       .toggle + p.hint {
         margin-block-end: 12px;
+      }
+      .field.dispatch {
+        margin-block-start: 16px;
       }
       fieldset > adlar-picker {
         margin-block-end: 16px;

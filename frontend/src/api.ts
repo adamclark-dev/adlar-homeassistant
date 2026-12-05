@@ -48,6 +48,8 @@ const SETTINGS_DEFAULTS: Pick<
   | "price_aware"
   | "price_preheat_c"
   | "price_setback_c"
+  | "price_comfort_dip_c"
+  | "dispatch_entity"
   | "auto_rooms"
   | "report_notify"
   | "report_day"
@@ -63,6 +65,8 @@ const SETTINGS_DEFAULTS: Pick<
   price_aware: false,
   price_preheat_c: 0.5,
   price_setback_c: 1,
+  price_comfort_dip_c: 0,
+  dispatch_entity: "",
   auto_rooms: true,
   report_notify: "",
   report_day: "sun",

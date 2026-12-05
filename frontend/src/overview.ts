@@ -375,9 +375,24 @@ export class AdlarHubOverview extends LitElement {
     const p = this.status?.price;
     if (!p?.enabled) return nothing;
     const lvl = p.level ? PRICE[p.level] : null;
+    const until = parseTime(p.until ?? null);
+    const untilText = until ? ` until ${fmtWhen(this.hass, until)}` : "";
+    const boost = p.boost_c ?? 0;
+    let text = `Electricity price: ${lvl ? lvl.label : "unknown"}`;
+    if (p.level === "cheap" && p.source === "dispatch") {
+      text = `Octopus dispatch: cheap${untilText}`;
+    } else if (p.level === "cheap" && boost > 0) {
+      text = `Storing heat (cheap rate)${untilText}`;
+    } else if (p.level === "expensive" && boost < 0) {
+      text = `Saving (expensive rate)${untilText}`;
+    } else if (lvl && untilText) {
+      text = `Electricity price: ${lvl.label}${untilText}`;
+    }
     return html`<span class="chip price ${p.level ?? "unknown"}">
-      ${lvl ? icon(lvl.icon) : nothing}
-      Electricity price: ${lvl ? lvl.label : "unknown"}
+      ${lvl ? icon(p.source === "dispatch" ? mdiFlash : lvl.icon) : nothing}
+      ${text}${boost && Number.isFinite(boost)
+        ? html` <span class="muted">(${fmtSigned(this.hass, boost)})</span>`
+        : nothing}
     </span>`;
   }
 
@@ -689,7 +704,7 @@ export class AdlarHubOverview extends LitElement {
       ${price
         ? html`<p class="muted">
             Price adjustment ${fmtSigned(this.hass, price)}
-            (${price > 0 ? "cheap hour" : "expensive hour"})
+            (${price > 0 ? "cheap rate" : "expensive rate"})
           </p>`
         : nothing}
     </div>`;

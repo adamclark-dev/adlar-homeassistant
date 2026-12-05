@@ -14,6 +14,10 @@ target was None either way.)
 pre-heat runs (:mod:`.preheat`), so it ranks below everything else; a price adjustment
 (:func:`.price.price_adjustment`) is added to the target last and reported as
 ``price_adjust_c`` (the effective mode is unchanged).
+
+0.12.0: the opt-in comfort dip (``price_comfort_dip_c``) lowers effective-mode ``comfort`` rooms
+in expensive hours, never below the room's eco temperature (also reported as
+``price_adjust_c``).
 """
 
 from __future__ import annotations
@@ -193,13 +197,15 @@ def evaluate_room(
     price_preheat_c: float = 0.0,
     price_setback_c: float = 0.0,
     price_floor_temp: float = 0.0,
+    price_comfort_dip_c: float = 0.0,
 ) -> RoomState:
     """Evaluate the effective mode, target and calling state of a room.
 
     ``scheduled`` is the schedule's mode (``auto`` rooms), ``holiday_temp`` is set while the
     house is on holiday, ``house_away`` while presence says nobody is home, ``preheat`` while
     pre-heat runs, ``price_level`` (cheap / normal / expensive) when price-aware heating is on;
-    ``price_floor_temp`` is the holiday temperature setting (setback floor).
+    ``price_floor_temp`` is the holiday temperature setting (setback floor),
+    ``price_comfort_dip_c`` the opt-in comfort dip in expensive hours (0 = off).
     """
     mode = effective_mode(
         room.mode,
@@ -228,6 +234,8 @@ def evaluate_room(
         preheat_c=price_preheat_c,
         setback_c=price_setback_c,
         holiday_temp=price_floor_temp,
+        eco_temp=room.eco_temp,
+        comfort_dip_c=price_comfort_dip_c,
     )
     if target is not None and adjust:
         target = js_round_to(target + adjust, 2)

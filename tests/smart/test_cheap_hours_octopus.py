@@ -167,3 +167,38 @@ async def test_options_reject_octopus_export(hass: HomeAssistant, fjord_fake: Fa
     )
     assert result["type"] == "form"
     assert result["errors"] == {"base": "price_entity_export"}
+
+
+async def test_price_slots_native_resolution(
+    hass: HomeAssistant, fjord_fake: FakeTuya, freezer: FrozenDateTimeFactory
+) -> None:
+    """Octopus rates stay 30-minute price slots from local midnight; the action adds hours."""
+    _freeze_local(freezer, 15)
+    attrs = {"unit_of_measurement": "GBP/kWh", "mpan": "1900001234567", "serial_number": "21l"}
+    hass.states.async_set(CURRENT_RATE, "0.2451", attrs)
+    hass.states.async_set(
+        TODAY_RATES, dt_util.utcnow().isoformat(), {"rates": _octopus_rates(0, 0.20)}
+    )
+    entry = smart_entry("fjord_pro", {"sources": {"electricity_price_entity": CURRENT_RATE}})
+    await setup_entry(hass, entry)
+    manager = _manager(entry)
+    midnight = _local_midnight()
+    slots = manager.price_slots
+    assert len(slots) == 48
+    assert slots[0][0] == midnight
+    assert all(end - start == timedelta(minutes=30) for start, end, _ in slots)
+    assert all(price == 0.2 for _, _, price in slots)
+    assert slots == sorted(slots)
+
+    hass.states.async_set(
+        TOMORROW_RATES, dt_util.utcnow().isoformat(), {"rates": _octopus_rates(1, 0.10)}
+    )
+    await wait_for(lambda: len(manager.price_slots) == 96)
+    assert manager.price_slots[-1][1] == midnight + timedelta(days=2)
+
+    # the set_energy_prices action gives hourly slots and replaces what it overlaps
+    manager.set_external_prices({"0": 0.5})
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    covering = [slot for slot in manager.price_slots if slot[0] < hour + timedelta(hours=1)]
+    assert covering[-1] == (hour, hour + timedelta(hours=1), 0.5)
+    assert len(manager.price_slots) == 95

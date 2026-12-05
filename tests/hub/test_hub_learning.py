@@ -127,7 +127,7 @@ async def test_store_migration_v2_to_v3(
     assert hub.runtime("r1").last_on_mode == "auto"
     await hub.async_stop()
     stored = hass_storage[key]
-    assert stored["version"] == 6
+    assert stored["version"] == 7
     assert stored["data"]["rooms"]["r1"]["learning"] == {"samples": []}
     assert stored["data"]["rooms"]["r1"]["accuracy"] == []
 
@@ -137,7 +137,14 @@ async def test_status_fields_and_rate_sensor(hass: HomeAssistant, aurora_fake: F
     _entry, hub = await _setup(hass)
     room_id = await _room(hub)
     status = hub.status()
-    assert status["price"] == {"enabled": False, "level": None}
+    assert status["price"] == {
+        "enabled": False,
+        "level": None,
+        "source": None,
+        "boost_c": 0.0,
+        "until": None,
+        "dispatch_entity": None,
+    }
     house = status["entities"]
     assert set(house) == {
         "demand",
@@ -283,7 +290,14 @@ async def test_price_aware(
     await hub.async_save_settings({"price_aware": True})
     status = hub.status()
     assert {"key": "no_price_data"} in status["warnings"]
-    assert status["price"] == {"enabled": True, "level": None}
+    assert status["price"] == {
+        "enabled": True,
+        "level": None,
+        "source": None,
+        "boost_c": 0.0,
+        "until": None,
+        "dispatch_entity": None,
+    }
     assert status["rooms"][0]["price_adjust_c"] == 0.0
 
     smart = hub.smart
@@ -300,7 +314,14 @@ async def test_price_aware(
     await hub.async_evaluate()
     status = hub.status()
     assert {"key": "no_price_data"} not in status["warnings"]
-    assert status["price"] == {"enabled": True, "level": "cheap"}
+    assert status["price"] == {
+        "enabled": True,
+        "level": "cheap",
+        "source": "tariff",
+        "boost_c": 0.5,
+        "until": "2026-12-02T16:00:00+00:00",
+        "dispatch_entity": None,
+    }
     room = status["rooms"][0]
     assert room["effective_mode"] == "comfort"
     assert room["price_adjust_c"] == 0.5 and room["target"] == 21.5
@@ -311,13 +332,22 @@ async def test_price_aware(
     await hub.async_set_mode(room["id"], "eco")
     room = hub.status()["rooms"][0]
     assert hub.status()["price"]["level"] == "expensive"
+    assert hub.status()["price"]["until"] == "2026-12-02T11:00:00+00:00"
+    assert hub.status()["price"]["boost_c"] == -1.0
     assert room["effective_mode"] == "eco"
     assert room["price_adjust_c"] == -1.0 and room["target"] == 16.0
 
     # disabled: level still reported, no adjustment
     await hub.async_save_settings({"price_aware": False})
     room = hub.status()["rooms"][0]
-    assert hub.status()["price"] == {"enabled": False, "level": "expensive"}
+    assert hub.status()["price"] == {
+        "enabled": False,
+        "level": "expensive",
+        "source": "tariff",
+        "boost_c": 0.0,
+        "until": "2026-12-02T11:00:00+00:00",
+        "dispatch_entity": None,
+    }
     assert room["price_adjust_c"] == 0.0 and room["target"] == 17.0
 
 

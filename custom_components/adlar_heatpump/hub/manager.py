@@ -90,6 +90,17 @@ level; only an outage that starts after a successful write logs the warning agai
 with ``last_seen_kind``: ``last_seen`` from a *last seen* timestamp sensor of the TRV's device
 (Zigbee2MQTT ``sensor.*_last_seen``), else ``last_report``, the TRV climate entity's
 ``last_reported`` (ZHA keeps its last-seen time in its gateway, which has no public API).
+
+0.12.0, load shifting: price levels come from the smart manager's ``price_slots`` at the price
+source's native resolution (Octopus half-hour rates; hourly ``hour_prices`` when a source has
+no slots), so a 23:30 off-peak start is cheap from 23:30, not for the whole 23:00 hour
+(:class:`..core.hub.price.PriceTimeline`). The cheap-hour boost goes up to 2 °C, the opt-in
+comfort dip (``price_comfort_dip_c``) lowers comfort rooms in expensive hours, and the weighted
+price adjustment is sent to adaptive control as ``HubInput.price_shift_c`` (a target shift: no
+integral wind-up). Octopus Intelligent dispatch (``dispatch_entity``: auto = the single
+``octopus_energy`` ``binary_sensor.*_intelligent_dispatching``, ``none``, or an entity id):
+while it is ``on`` the price level is ``cheap`` (source ``dispatch``) and its planned
+dispatches count as cheap for pre-heat (:mod:`..core.hub.dispatch`). Store v7.
 """
 
 from __future__ import annotations
@@ -164,7 +175,19 @@ from ..core.hub.cycling import (
     guard_may_engage,
     guard_release_reason,
 )
-from ..core.hub.demand import DemandResult, house_demand, weighted_indoor
+from ..core.hub.demand import (
+    DemandResult,
+    house_demand,
+    weighted_indoor,
+    weighted_price_shift,
+)
+from ..core.hub.dispatch import (
+    DISPATCH_AUTO,
+    DISPATCH_SUFFIX,
+    dispatch_windows,
+    is_dispatch_entity,
+    pick_dispatch_entity,
+)
 from ..core.hub.errors import HubValidationError
 from ..core.hub.external import (
     ExternalEntities,
@@ -189,7 +212,14 @@ from ..core.hub.preheat import (
     preheat_start_ms,
 )
 from ..core.hub.presence import PresenceState, anyone_home
-from ..core.hub.price import classify_hours, level_at
+from ..core.hub.price import (
+    CHEAP,
+    SOURCE_DISPATCH,
+    LevelSlot,
+    PriceTimeline,
+    classify_slots,
+    hour_slots,
+)
 from ..core.hub.room import RoomState, WindowState, evaluate_room, room_temperature
 from ..core.hub.schedule import next_change, scheduled_mode
 from ..core.hub.trv import (
@@ -315,7 +345,7 @@ def _float(value: Any) -> float | None:
 
 
 class HubStore(Store[dict[str, Any]]):
-    """Hub Store with the migrations of :func:`..core.hub.model.migrate_stored` (v1 -> v6)."""
+    """Hub Store with the migrations of :func:`..core.hub.model.migrate_stored` (v1 -> v7)."""
 
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
@@ -467,6 +497,9 @@ class HubManager:
         self._trv_backoff = TrvBackoff()  # failing TRV writes back off (1 .. 30 min)
         self._wait_reason: str | None = None
         self.price_level: str | None = None
+        self.price_source: str | None = None  # "tariff" / "dispatch" (None without a level)
+        self.price_until_ms: float | None = None  # end of the current level's run, if known
+        self._dispatch_entity_id: str | None = None
         self._store = HubStore(hass, HUB_STORE_VERSION, hub_store_key(entry.entry_id))
         self.presence = PresenceState()
         self.config_version = 0
@@ -737,6 +770,9 @@ class HubManager:
                 if trv not in room.valve_entities and (valve := find_valve_entity(self.hass, trv)):
                     watched.add(valve)
         watched.update(self.settings.presence_entities)
+        self._dispatch_entity_id = self._resolve_dispatch_entity()
+        if self._dispatch_entity_id is not None:
+            watched.add(self._dispatch_entity_id)
         if watched:
             self._track_unsub = async_track_state_change_event(
                 self.hass, sorted(watched), self._on_state_change
@@ -878,6 +914,7 @@ class HubManager:
             price_preheat_c=settings.price_preheat_c,
             price_setback_c=settings.price_setback_c,
             price_floor_temp=settings.holiday_temp,
+            price_comfort_dip_c=settings.price_comfort_dip_c,
         )
 
     def _preheat_change(
@@ -938,12 +975,43 @@ class HubManager:
             return self.smart.outdoor_with_fallback(now)
         return _float(self.coordinator.get_value("ambient_temperature"))
 
-    def _price_levels(self) -> dict[int, str] | None:
-        """Price level per UTC hour from the smart manager's hourly prices (None without)."""
+    def _resolve_dispatch_entity(self) -> str | None:
+        """Return the Octopus Intelligent dispatching entity the ``dispatch_entity`` setting names."""
+        setting = self.settings.dispatch_entity
+        candidates: list[str] = []
+        if setting == DISPATCH_AUTO:
+            candidates = [
+                entry.entity_id
+                for entry in er.async_get(self.hass).entities.values()
+                if entry.disabled_by is None and is_dispatch_entity(entry.entity_id, entry.platform)
+            ]
+            if len(candidates) > 1:
+                _LOGGER.debug(
+                    "%s: several Octopus dispatching entities (%s); pick one in the hub settings",
+                    self.entry.title,
+                    ", ".join(sorted(candidates)),
+                )
+        return pick_dispatch_entity(setting, candidates)
+
+    def _price_timeline(self, now: float) -> tuple[PriceTimeline, bool]:
+        """Price levels (native resolution, dispatch windows on top) and whether dispatch is on.
+
+        Uses the smart manager's ``price_slots`` (``hour_prices`` as one-hour slots when a
+        source has none).
+        """
         smart = self.smart
-        if smart is None or not smart.hour_prices:
-            return None
-        return classify_hours(smart.hour_prices, smart.tz)
+        tariff: list[LevelSlot] = []
+        if smart is not None:
+            slots = smart.price_slots or hour_slots(smart.hour_prices)
+            tariff = classify_slots(slots, smart.tz)
+        active = False
+        windows: list[tuple[float, float]] = []
+        if self._dispatch_entity_id is not None:
+            state = self.hass.states.get(self._dispatch_entity_id)
+            if state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                active = state.state == STATE_ON
+                windows = dispatch_windows(active=active, attributes=state.attributes, now_ms=now)
+        return PriceTimeline(tariff, windows), active
 
     def _evaluate_schedule(self, room: Room, rt: RoomRuntime, now_dt: datetime) -> None:
         """Scheduled mode and next change of an auto room (None otherwise)."""
@@ -972,10 +1040,21 @@ class HubManager:
         holiday_temp = self._evaluate_house(now_dt, now, due)
         house_away = not self.house_home
         outdoor = self._outdoor_temperature(now)
-        levels = self._price_levels()
+        levels, dispatch_active = self._price_timeline(now)
         self._observe_compressor(now)
-        self.price_level = level_at(levels, now)
+        if dispatch_active:
+            # the dispatching entity is the truth for now, whatever the tariff says
+            self.price_level, self.price_source = CHEAP, SOURCE_DISPATCH
+            run = levels.run_bounds(now) if levels.level_at(now) == CHEAP else None
+            self.price_until_ms = run[1] if run is not None else None
+        else:
+            current = levels.at(now)
+            self.price_level = current.level if current is not None else None
+            self.price_source = current.source if current is not None else None
+            self.price_until_ms = levels.run_end(now)
         price_on = settings.price_aware and self.price_level is not None
+        if settings.price_aware and (change := levels.next_change(now)) is not None:
+            due.append(change)  # re-evaluate exactly at the next level change (23:30, not 23:31)
         if settings.price_aware and self.price_level is None and self.config.rooms:
             warnings.append({"key": "no_price_data"})
         for room in self.config.rooms:
@@ -1035,7 +1114,7 @@ class HubManager:
                     upcoming,
                     needed_minutes(room.comfort_temp, temperature, rate),
                     settings.max_preheat_min,
-                    levels if price_on else None,
+                    levels if settings.price_aware else None,
                 )
             preheat = rt.preheat.update(now, upcoming if start is not None else None, start)
             if start is not None and not preheat and start > now:
@@ -1718,7 +1797,9 @@ class HubManager:
             self.smart.set_hub_input(None)
             return
         offset = self.flow.adjustment_c if self.settings.flow_control == "valve_led" else 0.0
-        self.smart.set_hub_input(HubInput(indoor.temperature, indoor.target, offset))
+        self.smart.set_hub_input(
+            HubInput(indoor.temperature, indoor.target, offset, price_shift_c=indoor.price_shift_c)
+        )
 
     # ------------------------------------------------------------------ status
 
@@ -1927,13 +2008,24 @@ class HubManager:
                 else None,
             },
             "holiday": self.config.holiday.to_dict(),
-            "price": {"enabled": self.settings.price_aware, "level": self.price_level},
+            "price": self.price_status(),
             "entities": self.house_entities(),
             "areas": self.areas_status(),
             "water_heaters": [
                 self._water_heater_status(entry) for entry in self._water_heater_entries()
             ],
             "config_version": self.config_version,
+        }
+
+    def price_status(self) -> dict[str, Any]:
+        """``PriceStatus``: level, its source, the weighted boost and when the level ends."""
+        return {
+            "enabled": self.settings.price_aware,
+            "level": self.price_level,
+            "source": self.price_source,
+            "boost_c": weighted_price_shift(self.room_states) if self.settings.price_aware else 0.0,
+            "until": iso_from_ms(self.price_until_ms),
+            "dispatch_entity": self._dispatch_entity_id,
         }
 
     def cycling_status(self) -> dict[str, Any]:
@@ -2461,8 +2553,21 @@ class HubManager:
         await self._async_config_changed()
 
     @callback
-    def _on_registry_updated(self, _event: Event[Any]) -> None:
+    def _on_registry_updated(self, event: Event[Any]) -> None:
         self._schedule_area_sync()
+        if event.event_type == er.EVENT_ENTITY_REGISTRY_UPDATED and self._started:
+            entity_id = event.data.get("entity_id")
+            old_entity_id = event.data.get("old_entity_id")
+            if (
+                any(
+                    isinstance(value, str)
+                    and (value == self._dispatch_entity_id or value.endswith(DISPATCH_SUFFIX))
+                    for value in (entity_id, old_entity_id)
+                )
+                and self._resolve_dispatch_entity() != self._dispatch_entity_id
+            ):
+                self._resubscribe()
+                self._schedule_evaluate(EVALUATE_DELAY)
 
     @callback
     def _schedule_area_sync(self) -> None:

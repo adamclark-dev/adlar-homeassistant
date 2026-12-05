@@ -6,8 +6,12 @@ within ``max_preheat_min`` starts heating to its comfort temperature early: the 
 ``(comfort - temperature) / rate · 60`` minutes plus a 10 % margin, capped at
 ``max_preheat_min``. With price levels (the ``price_aware`` setting) a start outside a cheap hour
 moves back to the start of the latest cheap hour before it, still no earlier than
-``max_preheat_min`` before the change. Once started, pre-heat stays on until the change (the
-latch avoids switching off as the room warms and the needed time shrinks).
+``max_preheat_min`` before the change. 0.12.0: levels are a :class:`.price.PriceTimeline` at the
+price source's native resolution (half-hour Octopus slots, dispatch windows); "the latest cheap
+hour" is the last hour of the latest cheap run before the start (its start when the run is
+shorter), so a slot is only ever treated as cheap when it is; a ``{UTC hour start: level}``
+mapping still works and gives exactly the 0.8.0 result. Once started, pre-heat stays on until
+the change (the latch avoids switching off as the room warms and the needed time shrinks).
 
 Accuracy log (last 20 per room): for every comfort period start of an auto room that was
 watched (eligible during the pre-heat window), ``{change_ms, reached_ms, minutes_late}``:
@@ -26,7 +30,7 @@ import math
 from typing import Any, Final
 
 from ..util.jscompat import js_round
-from .price import CHEAP, HOUR_MS, hour_start_ms
+from .price import CHEAP, HOUR_MS, PriceTimeline
 
 MINUTE_MS: Final = 60_000
 PREHEAT_MARGIN: Final = 1.1
@@ -46,19 +50,23 @@ def preheat_start_ms(
     change_ms: float,
     needed_min: float,
     max_preheat_min: float,
-    levels: Mapping[int, str] | None = None,
+    levels: PriceTimeline | Mapping[int, str] | None = None,
 ) -> float:
     """When to start pre-heating for a comfort change at ``change_ms``."""
     earliest = change_ms - max_preheat_min * MINUTE_MS
     start = max(earliest, change_ms - needed_min * MINUTE_MS)
-    if not levels or start >= change_ms or levels.get(hour_start_ms(start)) == CHEAP:
+    if not levels or start >= change_ms:
         return start
-    hour = hour_start_ms(start) - HOUR_MS
-    while hour + HOUR_MS > earliest:
-        if levels.get(hour) == CHEAP:
-            return max(float(hour), earliest)
-        hour -= HOUR_MS
-    return start
+    timeline = (
+        levels if isinstance(levels, PriceTimeline) else PriceTimeline.from_hour_levels(levels)
+    )
+    if timeline.level_at(start) == CHEAP:
+        return start
+    run = timeline.latest_cheap_before(start, earliest)
+    if run is None:
+        return start
+    run_start, run_end = run
+    return max(run_start, run_end - HOUR_MS, earliest)
 
 
 @dataclass(slots=True)

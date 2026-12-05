@@ -391,10 +391,11 @@ def _adjust(
 
 
 def test_price_adjustment_caps_and_floors() -> None:
-    """+preheat_c in cheap comfort (cap comfort + 1), -setback_c in expensive eco (floor)."""
+    """+preheat_c in cheap comfort (cap comfort + 2), -setback_c in expensive eco (floor)."""
     assert _adjust("comfort", 21.0, CHEAP) == 0.5
     assert _adjust("preheat", 21.0, CHEAP) == 0.5
-    assert _adjust("comfort", 21.0, CHEAP, preheat_c=3.0) == 1.0
+    assert _adjust("comfort", 21.0, CHEAP, preheat_c=3.0) == 2.0
+    assert _adjust("comfort", 21.0, CHEAP, preheat_c=1.5) == 1.5
     assert _adjust("eco", 17.0, EXPENSIVE) == -1.0
     assert _adjust("away", 12.5, EXPENSIVE) == -0.5
     # already below the floor: never raised
@@ -518,7 +519,7 @@ def test_settings_preheat_and_price() -> None:
     with pytest.raises(HubValidationError):
         settings.merged({"price_aware": "yes"})
     with pytest.raises(HubValidationError):
-        settings.merged({"price_preheat_c": 1.5})
+        settings.merged({"price_preheat_c": 2.5})
     with pytest.raises(HubValidationError):
         settings.merged({"max_preheat_min": 400})
     assert HubSettings.from_dict({"preheat_enabled": False}).to_dict()["preheat_enabled"] is False
@@ -633,6 +634,8 @@ def test_migrate_real_v07_payload() -> None:
         "price_aware": False,
         "price_preheat_c": 0.5,
         "price_setback_c": 1.0,
+        "price_comfort_dip_c": 0.0,
+        "dispatch_entity": "",
         "auto_rooms": True,
         "cycle_guard": True,
         "cycle_guard_max_off_min": 60,

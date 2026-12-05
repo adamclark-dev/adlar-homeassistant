@@ -288,7 +288,7 @@ async def test_store_migration_v3_to_v4(
     assert room is not None and not room.follow_area and room.trvs == [trv]
     await hub.async_stop()
     stored = hass_storage[key]
-    assert stored["version"] == 6
+    assert stored["version"] == 7
     assert stored["data"]["config"]["rooms"][0]["follow_area"] is False
     assert stored["data"]["config"]["excluded_areas"] == []
 

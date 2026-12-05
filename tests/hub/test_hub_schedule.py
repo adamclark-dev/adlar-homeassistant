@@ -120,7 +120,7 @@ async def test_store_migration_v1_to_v2(
     assert hub.settings.min_run_min == 30 and not hub.config.holiday.enabled
     assert hub.runtime("r1").last_manual_mode == "eco"
     await hub.async_stop()
-    assert hass_storage[hub_store_key(entry.entry_id)]["version"] == 6
+    assert hass_storage[hub_store_key(entry.entry_id)]["version"] == 7
 
 
 async def test_auto_mode_follows_schedule(

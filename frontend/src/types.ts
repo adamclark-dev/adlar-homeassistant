@@ -58,10 +58,14 @@ export interface HubSettings {
   max_preheat_min: number;
   /** Opt-in: shift heating towards cheap electricity hours. */
   price_aware: boolean;
-  /** Added to comfort/pre-heat rooms during cheap hours (never above comfort + 1 °C). */
+  /** Added to comfort/pre-heat rooms during cheap hours (0-2 °C; stores heat in the house). */
   price_preheat_c: number;
   /** Taken off eco/away rooms during expensive hours (never below 12 °C or the holiday temp). */
   price_setback_c: number;
+  /** Opt-in (0.12.0): comfort rooms may drop this much in expensive hours (never below eco). */
+  price_comfort_dip_c: number;
+  /** Octopus Intelligent dispatching entity (0.12.0): "" = find it, "none" = off, or an entity id. */
+  dispatch_entity: string;
   /** Create a room for every Home Assistant area with radiator valves and keep it in sync. */
   auto_rooms: boolean;
   /** Keep space heating off after repeated short compressor runs while rooms are comfortable. */
@@ -399,8 +403,16 @@ export type PriceLevel = "cheap" | "normal" | "expensive";
 
 export interface PriceStatus {
   enabled: boolean;
-  /** null = no price data for this hour. */
+  /** null = no price data for this slot. */
   level: PriceLevel | null;
+  /** 0.12.0: "dispatch" while Octopus Intelligent dispatch makes electricity cheap. */
+  source?: "tariff" | "dispatch" | null;
+  /** 0.12.0: weighted price adjustment of the rooms (°C; > 0 storing heat, < 0 comfort dip). */
+  boost_c?: number | null;
+  /** 0.12.0: end of the current price level, when known. */
+  until?: Timestamp;
+  /** 0.12.0: the dispatching entity in use (null = none found / off). */
+  dispatch_entity?: string | null;
 }
 
 export interface HouseEntities {

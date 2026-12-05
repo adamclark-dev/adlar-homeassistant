@@ -444,15 +444,34 @@ or overridden. Per room the panel keeps the last 20 comfort starts: when the roo
 did not get there within 2 h.
 
 **Price-aware heating** (off by default). With an electricity price entity set in the smart
-features' options, the hub sorts every hour of a day into *cheap* (the day's cheapest quarter),
-*expensive* (the dearest quarter) or *normal*; a flat tariff is all normal. When on:
+features' options, the hub sorts every price period of a day into *cheap* (the day's cheapest
+quarter of the time), *expensive* (the dearest quarter) or *normal*; a flat tariff is all
+normal. Periods keep the price source's own resolution: Octopus half-hour rates stay half-hourly,
+so on Intelligent Go (cheap 23:30–05:30) the cheap period starts at 23:30 and ends at 05:30, not
+at 23:00 and 06:00 as an hourly average would make it. Sources with hourly prices work as
+before. When on:
 
-- pre-heat may start earlier, at the start of the latest cheap hour (still within the maximum
-  pre-heat time);
-- in a cheap hour, rooms at comfort or pre-heating get *+0.5 °C* (never more than comfort
-  + 1 °C);
-- in an expensive hour, rooms at eco or away get *−1 °C* (never below 12 °C or the holiday
-  temperature, whichever is higher). Comfort is never reduced.
+- **load shifting**: in a cheap period, rooms at comfort or pre-heating get *Cheap-hour boost*
+  extra (default *+0.5 °C*, up to *2 °C*): the house stores heat while electricity is cheap and
+  coasts through the expensive hours that follow. Heavy, well-insulated houses (concrete floors,
+  radiators with a lot of water) store the most; *1.0–1.5 °C* is a good start for them. Adaptive
+  control receives the boost as a target shift: the water temperature rises straight away and
+  the PI integral is held, so it does not wind up and overheat the house afterwards;
+- pre-heat may start earlier, in the last hour of the latest cheap period (still within the
+  maximum pre-heat time);
+- in an expensive period, rooms at eco or away get *−1 °C* (never below 12 °C or the holiday
+  temperature, whichever is higher);
+- *Comfort dip in expensive hours* (default *0*, off): lets rooms at comfort drop by up to this
+  much (at most 1 °C) in expensive periods, never below their eco temperature and never during
+  boost, pre-heat or an override. With the default, comfort is never reduced.
+
+**Octopus Intelligent dispatch.** With the [Octopus Energy](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy)
+integration, its `binary_sensor.*_intelligent_dispatching` entity is found automatically
+(setting *Octopus Intelligent dispatch*: *Automatic*, *None* or a chosen entity). While it is
+on (Octopus gives the car charger an extra cheap slot, billed at the cheap rate for the whole
+house), the price level is *cheap* whatever the tariff says, and the planned dispatches count as
+cheap periods for pre-heat. The house card shows *Storing heat (cheap rate) until 05:30* or
+*Octopus dispatch: cheap until 14:00*.
 
 Without price data the feature does nothing and the panel warns. The room's status shows the
 adjustment.

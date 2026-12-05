@@ -10,9 +10,12 @@ import pytest
 from custom_components.adlar_heatpump.smart.price_source import (
     build_hour_offsets,
     hourly_prices_from_state,
+    merge_price_slots,
     octopus_base,
     octopus_rate_entity_ids,
     parse_price_payload,
+    price_slots,
+    price_slots_from_state,
     prices_from_state,
     rejected_price_entity,
     unit_divisor,
@@ -210,3 +213,101 @@ def test_own_rates_attribute() -> None:
     attrs = {"rates": _rates(3, [0.2] * 48, iso=True)}
     prices = prices_from_state(None, attrs, OCTOPUS_NOW, LONDON)
     assert prices is not None and prices["0"] == pytest.approx(0.2) and len(prices) == 14
+
+
+def _intelligent_go_day() -> list[float]:
+    """Octopus Intelligent Go: 0.066 from 00:00-05:30 and 23:30-24:00, else 0.364 (GBP/kWh)."""
+    return [0.066 if index < 11 or index == 47 else 0.364 for index in range(48)]
+
+
+def test_price_slots_keep_octopus_half_hours() -> None:
+    """30-minute Octopus rates stay 30-minute slots (no hourly averaging)."""
+    rate_attributes = [
+        {"rates": _rates(3, _intelligent_go_day(), iso=True)},
+        {"rates": _rates(4, _intelligent_go_day())},
+    ]
+    slots = price_slots_from_state(None, {}, OCTOPUS_NOW, LONDON, rate_attributes)
+    assert len(slots) == 96
+    assert all(end - start == timedelta(minutes=30) for start, end, _ in slots)
+    assert slots == sorted(slots)
+    assert all(start.tzinfo is UTC for start, _, _ in slots)
+    by_start = {start: price for start, _, price in slots}
+    assert by_start[datetime(2026, 12, 3, 5, 0, tzinfo=UTC)] == pytest.approx(0.066)
+    assert by_start[datetime(2026, 12, 3, 5, 30, tzinfo=UTC)] == pytest.approx(0.364)
+    assert by_start[datetime(2026, 12, 3, 23, 0, tzinfo=UTC)] == pytest.approx(0.364)
+    assert by_start[datetime(2026, 12, 3, 23, 30, tzinfo=UTC)] == pytest.approx(0.066)
+    assert slots[-1][1] == datetime(2026, 12, 5, 0, 0, tzinfo=UTC)
+    # the hourly map still averages 23:00 (0.364 + 0.066) / 2
+    hourly = hourly_prices_from_state(None, {}, OCTOPUS_NOW, LONDON, rate_attributes)
+    assert hourly[datetime(2026, 12, 3, 23, tzinfo=UTC)] == pytest.approx(0.215)
+
+
+def test_price_slots_hourly_source_and_units() -> None:
+    """Hourly sources give one-hour slots; MWh prices are converted like the hourly map."""
+    attrs = {
+        "unit_of_measurement": "EUR/MWh",
+        "prices_today": [
+            {"time": _local(hour).isoformat(), "price": 100 + hour} for hour in range(24)
+        ],
+    }
+    slots = price_slots_from_state(None, attrs, NOW, TZ)
+    assert len(slots) == 24
+    assert all(end - start == timedelta(hours=1) for start, end, _ in slots)
+    assert slots[0] == (
+        _local(0).astimezone(UTC),
+        _local(1).astimezone(UTC),
+        pytest.approx(0.1),
+    )
+    assert slots[-1][2] == pytest.approx(0.123)
+
+
+def test_price_slots_quarter_hours_and_gaps() -> None:
+    """15-minute slots stay 15 minutes; a gap is capped at one hour; duplicates averaged."""
+    start = _local(0).astimezone(UTC)
+    points = [
+        (start, 0.1),
+        (start, 0.3),
+        (start + timedelta(minutes=15), 0.4),
+        (start + timedelta(hours=5), 0.5),
+    ]
+    slots = price_slots(points, divisor=1.0)
+    assert slots == [
+        (start, start + timedelta(minutes=15), pytest.approx(0.2)),
+        (start + timedelta(minutes=15), start + timedelta(minutes=75), 0.4),
+        (start + timedelta(hours=5), start + timedelta(hours=6), 0.5),
+    ]
+    assert price_slots([]) == []
+
+
+def test_price_slots_current_price_only() -> None:
+    """A plain current-price entity yields the current clock hour."""
+    slots = price_slots_from_state("0.2451", {}, OCTOPUS_NOW, LONDON)
+    assert slots == [
+        (
+            datetime(2026, 12, 3, 10, tzinfo=UTC),
+            datetime(2026, 12, 3, 11, tzinfo=UTC),
+            0.2451,
+        )
+    ]
+    assert price_slots_from_state(None, {}, OCTOPUS_NOW, LONDON) == []
+    assert price_slots_from_state("unknown", {}, OCTOPUS_NOW, LONDON) == []
+
+
+def test_price_slots_state_ignored_when_covered() -> None:
+    """The state does not override a slot that covers now."""
+    attrs = {"rates": _rates(3, [0.2] * 48, iso=True)}
+    slots = price_slots_from_state("0.9", attrs, OCTOPUS_NOW, LONDON)
+    assert len(slots) == 48
+    assert all(price == pytest.approx(0.2) for _, _, price in slots)
+
+
+def test_merge_price_slots_replaces_overlap_and_trims() -> None:
+    """New slots replace overlapping old ones; slots before ``since`` are dropped."""
+    t0 = datetime(2026, 12, 3, 0, tzinfo=UTC)
+    hour = timedelta(hours=1)
+    half = timedelta(minutes=30)
+    existing = [(t0, t0 + hour, 0.3), (t0 + hour, t0 + 2 * hour, 0.3)]
+    new = [(t0 + hour, t0 + hour + half, 0.1), (t0 + hour + half, t0 + 2 * hour, 0.2)]
+    merged = merge_price_slots(existing, new)
+    assert merged == [existing[0], *new]
+    assert merge_price_slots(merged, [], since=t0 + hour) == new

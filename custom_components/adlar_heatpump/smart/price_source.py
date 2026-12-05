@@ -30,6 +30,12 @@ gas entities are rejected (:func:`rejected_price_entity`).
 Sub-hourly prices are averaged per clock hour. Prices are converted to EUR/kWh-like units per kWh:
 a ``unit_of_measurement`` (or ``unit``) containing ``MWh`` is divided by 1000, and a unit that
 starts with ``c``/``ct``/``¢`` (cents) is divided by 100. Hours that already ended are dropped.
+
+Price slots (0.12.0): :func:`price_slots` keeps the source's native resolution (30-minute
+Octopus rates, 15-minute Nord Pool, hourly sources) as ``(start_utc, end_utc, price)`` tuples;
+the heating hub classifies cheap / expensive periods from them, so a half-hour cheap window is not
+averaged into a whole hour. A slot ends at the next point's start, at most one hour later; the
+last slot gets the length of the one before it (one hour when there is a single point).
 """
 
 from __future__ import annotations
@@ -43,6 +49,9 @@ from typing import Any
 _LOGGER = logging.getLogger(__name__)
 
 HOUR_MS = 3_600_000
+MAX_SLOT = timedelta(hours=1)
+
+type PriceSlot = tuple[datetime, datetime, float]
 
 START_KEYS = ("start", "startsAt", "starts_at", "start_time", "time", "from", "datetime")
 VALUE_KEYS = ("value", "price", "total", "price_per_kwh", "electricity_price", "value_inc_vat")
@@ -283,6 +292,66 @@ def hourly_prices_from_state(
     if current is not None:
         prices.setdefault(_hour_floor(now), round(current / divisor, 6))
     return prices
+
+
+def price_slots(points: Iterable[tuple[datetime, float]], divisor: float = 1.0) -> list[PriceSlot]:
+    """Points as sorted UTC ``(start, end, price)`` slots at their native resolution.
+
+    Points with the same start are averaged. A slot ends at the next start (at most
+    :data:`MAX_SLOT` later); the last slot keeps the length of the previous one.
+    """
+    buckets: dict[datetime, list[float]] = {}
+    for start, value in points:
+        buckets.setdefault(start.astimezone(UTC), []).append(value / divisor)
+    starts = sorted(buckets)
+    slots: list[PriceSlot] = []
+    length = MAX_SLOT
+    for index, start in enumerate(starts):
+        if index + 1 < len(starts):
+            length = min(starts[index + 1] - start, MAX_SLOT)
+        values = buckets[start]
+        slots.append((start, start + length, round(sum(values) / len(values), 6)))
+    return slots
+
+
+def merge_price_slots(
+    existing: Iterable[PriceSlot], new: Iterable[PriceSlot], since: datetime | None = None
+) -> list[PriceSlot]:
+    """Merge slots: new ones replace the existing slots they overlap; slots before ``since`` are dropped."""
+    added = sorted(new)
+    kept = [
+        slot
+        for slot in existing
+        if not any(slot[0] < end and start < slot[1] for start, end, _ in added)
+    ]
+    merged = sorted([*kept, *added])
+    if since is not None:
+        merged = [slot for slot in merged if slot[0] >= since]
+    return merged
+
+
+def price_slots_from_state(
+    state_value: Any,
+    attributes: Mapping[str, Any],
+    now: datetime,
+    tz: tzinfo,
+    rate_attributes: Iterable[Mapping[str, Any]] = (),
+) -> list[PriceSlot]:
+    """Native-resolution slots of an entity; its state fills the current hour when uncovered.
+
+    A current-price entity without forecast attributes yields one slot: the current clock hour
+    (cut off at the next known slot).
+    """
+    divisor = _divisor(attributes)
+    slots = price_slots(collect_price_points(attributes, now, tz, rate_attributes), divisor)
+    current = _number(state_value)
+    if current is None or any(start <= now < end for start, end, _ in slots):
+        return slots
+    start = _hour_floor(now)
+    end = start + MAX_SLOT
+    end = min([end, *(slot_start for slot_start, _, _ in slots if now < slot_start < end)])
+    start = max([start, *(e for _, e, _ in slots if start < e <= now)])
+    return sorted([*slots, (start, end, round(current / divisor, 6))])
 
 
 def parse_price_payload(payload: Any) -> dict[str, float]:

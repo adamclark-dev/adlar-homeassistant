@@ -21,6 +21,11 @@ Store v4 marks existing rooms ``follow_area: false``.
 0.10.0: ``Room.trv_external_sensor`` (``auto`` = write the room sensor's temperature into TRVs
 that support an external sensor, ``off``) and the cycle guard settings (``cycle_guard``,
 ``cycle_guard_max_off_min``). Store v5 sets ``trv_external_sensor: auto`` on existing rooms.
+
+0.12.0: ``price_preheat_c`` range 0-2.0 (stored values in range are kept), the opt-in comfort dip
+in expensive hours ``price_comfort_dip_c`` (0-1.0, default 0) and ``dispatch_entity`` (``""`` =
+find the Octopus Intelligent dispatching entity, ``"none"``, or a ``binary_sensor`` entity id).
+Store v7 (no data change: the new settings take their defaults when the configuration is loaded).
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ import re
 from typing import Any, Final
 
 from ..report.weekly import REPORT_SETTINGS, parse_report_setting
+from .dispatch import DISPATCH_AUTO, DISPATCH_NONE
 from .errors import HubValidationError
 from .schedule import Schedule
 
@@ -70,8 +76,9 @@ SETTING_RANGES: Final[dict[str, tuple[type, float, float]]] = {
     "away_delay_min": (int, 0, 1440),
     "holiday_temp": (float, 5.0, 30.0),
     "max_preheat_min": (int, 0, 360),
-    "price_preheat_c": (float, 0.0, 1.0),
+    "price_preheat_c": (float, 0.0, 2.0),
     "price_setback_c": (float, 0.0, 5.0),
+    "price_comfort_dip_c": (float, 0.0, 1.0),
     "cycle_guard_max_off_min": (int, 10, 240),
 }
 BOOL_SETTINGS: Final = ("preheat_enabled", "price_aware", "auto_rooms", "cycle_guard")
@@ -95,6 +102,12 @@ def _entity_id(name: str, value: Any, domains: tuple[str, ...]) -> str:
     if value.split(".", 1)[0] not in domains:
         raise HubValidationError(name, f"{value} must be a {' / '.join(domains)} entity")
     return value
+
+
+def _dispatch_entity(name: str, value: Any) -> str:
+    if value in (DISPATCH_AUTO, DISPATCH_NONE):
+        return str(value)
+    return _entity_id(name, value, ("binary_sensor",))
 
 
 def _entity_list(name: str, value: Any, domains: tuple[str, ...]) -> list[str]:
@@ -134,6 +147,8 @@ class HubSettings:
     price_aware: bool = False
     price_preheat_c: float = 0.5
     price_setback_c: float = 1.0
+    price_comfort_dip_c: float = 0.0
+    dispatch_entity: str = DISPATCH_AUTO
     auto_rooms: bool = True
     cycle_guard: bool = True
     cycle_guard_max_off_min: int = 60
@@ -167,6 +182,8 @@ class HubSettings:
                 values[key] = value
             elif key == "presence_entities":
                 values[key] = _entity_list(key, value, PRESENCE_DOMAINS)
+            elif key == "dispatch_entity":
+                values[key] = _dispatch_entity(key, value)
             elif key in BOOL_SETTINGS:
                 if not isinstance(value, bool):
                     raise HubValidationError(key, "must be true or false")
@@ -335,7 +352,7 @@ class Room:
 
 
 def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
-    """Migrate the hub Store data to the current version (6).
+    """Migrate the hub Store data to the current version (7).
 
     v1 -> v2 (0.7.0): rooms keep their manual mode and get an empty schedule and
     ``use_presence``; the house gets a disabled holiday; room runtime has no overrides.
@@ -346,6 +363,9 @@ def migrate_stored(old_version: int, data: Any) -> dict[str, Any]:
     v4 -> v5 (0.10.0): rooms get ``trv_external_sensor: auto``; the compressor cycles and the
     cycle guard start empty (new settings take their defaults).
     v5 -> v6 (0.11.0): the TRV write back-off is persisted; it starts empty (no outage).
+    v6 -> v7 (0.12.0): no data change; ``price_comfort_dip_c`` (0) and ``dispatch_entity``
+    (auto) take their defaults and a stored ``price_preheat_c`` stays as it is (the range only
+    widened).
     """
     result: dict[str, Any] = dict(data) if isinstance(data, Mapping) else {}
     if old_version < 2:

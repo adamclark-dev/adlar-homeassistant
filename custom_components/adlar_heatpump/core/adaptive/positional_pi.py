@@ -7,6 +7,11 @@ I = clamp(I + Ki*e, +-Imax) per cycle  Ki = Kp / (Ti in cycles)
 Data structures that the TypeScript code passes around as JSON-like objects keep their TS keys
 (``tiHours``, ``atMinus15``, ``holdReason``) so diagnostics stay identical; the Python API itself
 is snake_case.
+
+Additions without a TS original (0.12.0): hold reason ``"price_shift"`` (the heating hub's
+cheap-rate room-target shift, passed as ``pause`` by the adaptive cycle) and
+:func:`combine_target_shifts` (price optimizer shift vs. hub price shift: the larger magnitude
+wins, the two are never summed).
 """
 
 from __future__ import annotations
@@ -18,8 +23,10 @@ from typing import Literal, TypedDict
 
 from ..util.jscompat import is_js_number, js_clamp, js_max, js_min, js_round
 
-IntegralHoldReason = Literal["small_error", "flow_behind", "at_limit", "coast", "defrost", "dhw"]
-IntegralPauseReason = Literal["coast", "defrost", "dhw"]
+IntegralHoldReason = Literal[
+    "small_error", "flow_behind", "at_limit", "coast", "defrost", "dhw", "price_shift"
+]
+IntegralPauseReason = Literal["coast", "defrost", "dhw", "price_shift"]
 ControlMode = Literal["classic", "positional"]
 EmitterType = Literal["radiator", "floor", "manual"]
 BasisSource = Literal["heat_pump_curve", "app_curve", "flat"]
@@ -393,6 +400,19 @@ def limit_target_shift(shift: float, previous: float, interval_ms: float) -> flo
         return shift
     max_step = ROOM_TARGET_SHIFT_RATE_C_PER_HOUR * (interval_ms / 3_600_000)
     return js_max(previous - max_step, js_min(previous + max_step, shift))
+
+
+def combine_target_shifts(optimizer_shift: float, hub_shift: float) -> float:
+    """Room-target shift of the price optimizer and the hub's price shift: larger magnitude wins.
+
+    Both express "store heat now / save now"; summing them would double count one price
+    signal. On a tie the hub shift wins (0.12.0 addition, no TS original).
+    """
+    if not math.isfinite(hub_shift):
+        return optimizer_shift
+    if not math.isfinite(optimizer_shift):
+        return hub_shift
+    return hub_shift if abs(hub_shift) >= abs(optimizer_shift) else optimizer_shift
 
 
 def app_curve_slope(app_curve: AppCurve) -> float:

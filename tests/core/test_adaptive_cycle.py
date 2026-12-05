@@ -364,3 +364,100 @@ def test_hub_offset_positional_is_absolute_and_persisted() -> None:
     restored = make(settings)
     restored.restore(with_hub.to_dict(), now_ms=NOW)
     assert restored.state.last_hub_offset == 2.0
+
+
+# ---- hub price shift (0.12.0)
+
+PRICE_SHIFT_SETTINGS: dict[str, Any] = {
+    "adaptive_control_mode": "positional_manual",
+    "adaptive_curve_source": "app",
+    "adaptive_curve_at_minus15": 40,
+    "adaptive_curve_at_plus15": 25,  # slope 0.5, basis 30 at 5 °C outdoor
+}
+
+
+def test_hub_price_shift_feedforward_and_integral_hold() -> None:
+    """The basis follows the shift at once, P acts on the full error, the integral is held."""
+    ctl = make(PRICE_SHIFT_SETTINGS)
+    # hub target 21 = comfort 20 + 1.0 cheap-rate boost
+    result = ctl.run_cycle(inputs(indoor_temp=20.5, desired_indoor=21.0, price_shift_c=1.0), NOW)
+    step = ctl.state.last_positional_step
+    assert step is not None
+    assert step["error"] == pytest.approx(0.5)
+    assert step["holdReason"] == "price_shift"
+    assert ctl.positional_pi.get_integral() == 0
+    assert ctl.state.last_feedforward == pytest.approx(1.5)  # (1 + 0.5) * 1.0
+    assert ctl.state.last_target_shift == 0  # the optimizer's own shift is untouched
+    assert ctl.state.last_hub_price_shift == 1.0
+    assert result.recommended_setpoint == 33  # basis 30 + P 1.5 + feed-forward 1.5
+    assert result.diagnostics is not None
+    control = result.diagnostics["control"]
+    assert (control["hubPriceShift"], control["integralHold"]) == (1.0, "price_shift")
+    assert any("hub cheap-rate +1.00°C" in line for line in result.diagnostics["reasoning"])
+
+    # boost over: the integral resumes and the feed-forward is gone
+    result = ctl.run_cycle(
+        inputs(indoor_temp=19.5, desired_indoor=20.0, current_setpoint=33), NOW + CYCLE
+    )
+    step = ctl.state.last_positional_step
+    assert step is not None and step["holdReason"] is None
+    assert ctl.positional_pi.get_integral() == pytest.approx(0.5 * 3 / 36)
+    assert ctl.state.last_feedforward == 0
+    assert ctl.state.last_hub_price_shift == 0
+    assert result.diagnostics is not None
+    assert result.diagnostics["control"]["hubPriceShift"] is None
+
+
+@pytest.mark.parametrize("shift", [0.0, 0.04, -0.04])
+def test_no_hub_price_shift_changes_nothing(shift: float) -> None:
+    """Zero (or below 0.05 °C) behaves exactly like before 0.12.0."""
+    plain = make(PRICE_SHIFT_SETTINGS)
+    shifted = make(PRICE_SHIFT_SETTINGS)
+    for i in range(3):
+        a = plain.run_cycle(inputs(indoor_temp=19.6), NOW + i * CYCLE)
+        b = shifted.run_cycle(inputs(indoor_temp=19.6, price_shift_c=shift), NOW + i * CYCLE)
+        assert a.recommended_setpoint == b.recommended_setpoint
+        assert plain.positional_pi.get_integral() == shifted.positional_pi.get_integral()
+        assert plain.state.last_feedforward == shifted.state.last_feedforward
+        assert plain.state.last_positional_step == shifted.state.last_positional_step
+    assert shifted.positional_pi.get_integral() > 0
+    assert shifted.state.last_hub_price_shift == 0
+
+
+def test_hub_price_shift_classic_unchanged() -> None:
+    """Classic mode ignores the shift (it is already part of the desired temperature)."""
+    plain = make(adjustments=[0.4])
+    shifted = make(adjustments=[0.4])
+    a = plain.run_cycle(inputs(desired_indoor=21.0), NOW)
+    b = shifted.run_cycle(inputs(desired_indoor=21.0, price_shift_c=1.0), NOW)
+    assert a.recommended_setpoint == b.recommended_setpoint
+    assert plain.state.accumulated_adjustment == shifted.state.accumulated_adjustment
+    assert shifted.state.last_hub_price_shift == 0
+
+
+@pytest.mark.parametrize(
+    ("optimizer", "hub", "expected"),
+    [(0.8, 0.5, 0.8), (0.4, 1.0, 1.0), (-0.6, 1.0, 1.0)],
+)
+def test_hub_price_shift_not_summed_with_price_optimizer(
+    optimizer: float, hub: float, expected: float
+) -> None:
+    """With the price optimizer shifting too, the larger shift by magnitude is used."""
+    ctl = make(PRICE_SHIFT_SETTINGS, cost=optimizer)
+    ctl.state.last_target_shift = optimizer  # already ramped up (rate limit)
+    ctl.run_cycle(inputs(indoor_temp=20.0, desired_indoor=20.0 + hub, price_shift_c=hub), NOW)
+    assert ctl.state.last_target_shift == pytest.approx(optimizer)
+    step = ctl.state.last_positional_step
+    assert step is not None
+    assert step["error"] == pytest.approx(expected)  # comfort 20 + combined shift - indoor 20
+    assert ctl.state.last_feedforward == pytest.approx(1.5 * expected)
+    assert ctl.positional_pi.get_integral() == 0
+
+
+def test_hub_price_shift_not_recorded_for_autotune() -> None:
+    """Cycles with a hub price shift do not feed the self-tuning curve."""
+    ctl = make(PRICE_SHIFT_SETTINGS)
+    ctl.run_cycle(inputs(desired_indoor=21.0, price_shift_c=1.0, autotune_eligible=True), NOW)
+    assert ctl.autotune.bins == {}
+    ctl.run_cycle(inputs(autotune_eligible=True), NOW + CYCLE)
+    assert ctl.autotune.bins != {}

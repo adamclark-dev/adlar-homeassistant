@@ -33,6 +33,15 @@ replace the indoor temperature source and the desired indoor temperature for ada
 an additive input of the adaptive cycle (``CycleInputs.hub_offset``). The hub never writes the
 setpoint itself: the adaptive cycle stays the only setpoint writer (``apply_setpoint`` on).
 ``set_hub_input(None)`` restores the configured indoor source and the desired-indoor number.
+``HubInput.price_shift_c`` (0.12.0) is the part of the hub target that is the rooms' price
+adjustment (load shifting into cheap hours); the positional modes treat it as a room-target shift
+with feed-forward and a held integral (``CycleInputs.price_shift_c``).
+
+Price slots (0.12.0): besides :attr:`hour_prices` (hourly averages, cheap-hours sensor, stats)
+the manager keeps :attr:`price_slots` at the price source's native resolution (30-minute
+Octopus rates, 15-minute Nord Pool, hourly sources; one hour for a plain current-price entity),
+trimmed like the hour prices to today's local midnight. Not persisted: they are rebuilt from the
+price entity on start and every hour.
 
 Self-tuning heating curve (0.10.0, :mod:`..core.adaptive.curve_autotune`): every adaptive cycle
 gets ``autotune_eligible`` (space heating on, not switched off by the hub, no defrost, no hub
@@ -214,8 +223,11 @@ from .const import (
     stats_store_key,
 )
 from .price_source import (
+    PriceSlot,
     hourly_prices_from_state,
+    merge_price_slots,
     octopus_base,
+    price_slots_from_state,
     prices_from_state,
     rejected_price_entity,
 )
@@ -238,6 +250,7 @@ class HubInput:
     indoor_temperature: float
     desired_indoor: float
     flow_offset: float
+    price_shift_c: float = 0.0  # rooms' price adjustment included in desired_indoor (0.12.0)
 
 
 # Homey capability id -> HA entity key for capability writes returned by the adaptive cycle
@@ -425,6 +438,8 @@ class SmartManager:
         self._stop_unsub: CALLBACK_TYPE | None = None
         # raw hourly prices by UTC hour start, today's ended hours included (cheap hours)
         self.hour_prices: dict[datetime, float] = {}
+        # prices at the source's native resolution (0.12.0, see the module docstring)
+        self._price_slots: list[PriceSlot] = []
         # cost per counted device energy interval (Fjord DPS 159/160) instead of from power
         self.interval_cost = not self.full and any(
             coordinator.has_dp(energy.dp) for energy in profile.interval_energy
@@ -797,6 +812,11 @@ class SmartManager:
         for point in self.price_optimizer.get_price_data():
             hour = datetime.fromtimestamp(point["timestamp"] / 1000, tz=UTC)
             self.hour_prices.setdefault(hour, point["price"])
+        # stored optimizer prices as hourly slots until the price entity delivers its own
+        self._price_slots = merge_price_slots(
+            [],
+            [(hour, hour + timedelta(hours=1), price) for hour, price in self.hour_prices.items()],
+        )
 
         self._fire_core_events(self.tracker.initialize(now_ms))
         self._last_connected = self.coordinator.connected
@@ -988,6 +1008,11 @@ class SmartManager:
         """Adaptive control runs and writes its recommendation to the setpoint."""
         return self.adaptive_enabled and self.apply_setpoint
 
+    @property
+    def price_slots(self) -> list[tuple[datetime, datetime, float]]:
+        """Prices as sorted UTC ``(start, end, price)`` slots at the source's resolution."""
+        return list(self._price_slots)
+
     @callback
     def set_hub_input(self, hub_input: HubInput | None) -> None:
         """Heating hub input for adaptive control (None = use the configured sources)."""
@@ -1072,6 +1097,10 @@ class SmartManager:
         rates = [rate.attributes for rate in octopus_rate_states(self.hass, state.entity_id)]
         # an event's state is its timestamp, never a price
         value = None if state.domain == "event" else state.state
+        self._price_slots = merge_price_slots(
+            self._price_slots,
+            price_slots_from_state(value, state.attributes, now, self.tz, rates),
+        )
         self._merge_hour_prices(
             hourly_prices_from_state(value, state.attributes, now, self.tz, rates), now
         )
@@ -1079,13 +1108,17 @@ class SmartManager:
         if not prices:
             return
         try:
-            self.set_external_prices(prices)
+            self.set_external_prices(prices, hourly_slots=False)
         except ValueError as err:
             _LOGGER.warning("Prices from %s rejected: %s", state.entity_id, err)
 
     @callback
-    def set_external_prices(self, prices: Mapping[str, float]) -> int:
-        """Load hour-offset prices into the price optimizer; returns the hour count."""
+    def set_external_prices(self, prices: Mapping[str, float], *, hourly_slots: bool = True) -> int:
+        """Load hour-offset prices into the price optimizer; returns the hour count.
+
+        ``hourly_slots``: also store them as one-hour :attr:`price_slots` (the action); off when
+        the price entity already provided its native-resolution slots.
+        """
         now_ms = _now_ms()
         self.price_optimizer.set_external_prices(dict(prices), now_ms=now_ms)
         now = datetime.fromtimestamp(now_ms / 1000, tz=UTC)
@@ -1096,6 +1129,11 @@ class SmartManager:
                 hourly[current_hour + timedelta(hours=int(offset))] = float(price)
             except TypeError, ValueError:
                 continue
+        if hourly_slots:
+            self._price_slots = merge_price_slots(
+                self._price_slots,
+                [(hour, hour + timedelta(hours=1), price) for hour, price in hourly.items()],
+            )
         self._merge_hour_prices(hourly, now)
         self._publish_prices(now_ms)
         if self._started:
@@ -1105,13 +1143,14 @@ class SmartManager:
 
     @callback
     def _merge_hour_prices(self, prices: Mapping[datetime, float], now: datetime) -> None:
-        """Merge hourly prices and drop the hours before local midnight of today."""
+        """Merge hourly prices; drop the hours (and slots) before local midnight of today."""
         self.hour_prices.update(prices)
         local_now = now.astimezone(self.tz)
         midnight = datetime(local_now.year, local_now.month, local_now.day, tzinfo=self.tz)
         self.hour_prices = {
             hour: price for hour, price in self.hour_prices.items() if hour >= midnight
         }
+        self._price_slots = [slot for slot in self._price_slots if slot[0] >= midnight]
         self._publish_cheap_hours(now)
 
     def _publish_cheap_hours(self, now: datetime) -> None:
@@ -1664,7 +1703,7 @@ class SmartManager:
                 return False
             if any(state.price_adjust_c for state in hub.room_states if state.heated):
                 return False
-        return True
+        return self.hub_input is None or not self.hub_input.price_shift_c
 
     # ---- COP
 
@@ -2025,6 +2064,7 @@ class SmartManager:
             forecast_advice=advice,  # type: ignore[arg-type]
             forecast_cop_correction_pct=correction,
             hub_offset=self.hub_input.flow_offset if self.hub_input is not None else 0.0,
+            price_shift_c=self.hub_input.price_shift_c if self.hub_input is not None else 0.0,
             autotune_eligible=self._autotune_eligible(),
             cold_minutes_last_day=self.cold_minutes_last_day(now_ms),
         )
@@ -2537,6 +2577,7 @@ class SmartManager:
                 "indoor_temperature": self.hub_input.indoor_temperature,
                 "desired_indoor": self.hub_input.desired_indoor,
                 "flow_offset": self.hub_input.flow_offset,
+                "price_shift_c": self.hub_input.price_shift_c,
             }
             if self.hub_input is not None
             else None,

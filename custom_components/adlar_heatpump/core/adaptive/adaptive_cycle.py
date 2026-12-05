@@ -33,6 +33,16 @@ Deviations from the TS service:
   by the curve change (bumpless) and event ``heating_curve_tuned`` is returned. The curve is
   never lowered when ``CycleInputs.cold_minutes_last_day`` exceeds an hour (comfort guard).
   Changing the curve, the curve source or the control mode by hand clears the recorded samples.
+- Added (0.12.0, no TS original): ``CycleInputs.price_shift_c``, the heating hub's price
+  adjustment of the room target (load shifting into cheap hours; already part of
+  ``desired_indoor``). Positional modes only, when ``|price_shift_c| >= 0.05``: it is treated as
+  a room-target shift like the price optimizer's own one: the basis gets the feed-forward
+  ``basis_feedforward`` ((1 + curve slope) · shift) at once, P acts on the full error and the
+  integral is held (hold reason ``"price_shift"``) so the temporary target does not wind it up.
+  With the price optimizer enabled as well, the larger shift by magnitude is used, never the sum
+  (``combine_target_shifts``: the hub shift is taken out of ``desired_indoor`` and the combined
+  shift added). Such cycles are not recorded for the self-tuning curve. Classic mode and
+  ``price_shift_c == 0`` behave exactly as before.
 """
 
 from __future__ import annotations
@@ -41,6 +51,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, tzinfo
 import logging
+import math
 from typing import Any, TypedDict
 
 from ..building.indoor_staleness import INDOOR_UNCHANGED_STALE_HOURS, SKIP_REASON_INDOOR_UNCHANGED
@@ -67,6 +78,7 @@ from .positional_pi import (
     CurveBasis,
     PositionalPIController,
     basis_feedforward,
+    combine_target_shifts,
     curve_preset_for,
     fixed_curve_for,
     limit_target_shift,
@@ -121,6 +133,7 @@ DEFAULT_PRIORITIES = {"comfort": 0.60, "efficiency": 0.25, "cost": 0.15, "therma
 # self-tuning curve (0.10.0): never lower the curve after a day with a room this long too cold
 AUTOTUNE_COMFORT_GUARD_MIN = 60.0
 AUTOTUNE_SHIFT_EPSILON = 0.01  # °C: a room-target shift below this counts as none
+HUB_PRICE_SHIFT_MIN_C = 0.05  # °C: smaller hub price shifts are ignored (0.12.0)
 
 
 class ForecastAdvice(TypedDict):
@@ -201,6 +214,8 @@ class CycleInputs:
     # longest time (min) a heated room was > 0.5 °C below target on the last completed day
     autotune_eligible: bool = False
     cold_minutes_last_day: float | None = None
+    # heating hub price adjustment of the room target (°C, included in desired_indoor; 0.12.0)
+    price_shift_c: float = 0.0
 
 
 @dataclass(slots=True)
@@ -281,6 +296,7 @@ class AdaptiveState:
     simulated_target_temp: float | None = None
     last_control_cycle_time: float = 0
     last_hub_offset: float = 0  # hub offset already handed to the classic accumulator
+    last_hub_price_shift: float = 0  # hub price shift of the last positional cycle (0.12.0)
 
     def to_dict(self) -> dict[str, Any]:
         """Return the persisted form."""
@@ -721,6 +737,8 @@ class AdaptiveController:
     ) -> ControllerAction:
         s = self.state
         pause = "coast" if s.coast_active else inputs.pause_reason
+        if pause is None and s.last_hub_price_shift != 0:
+            pause = "price_shift"  # 0.12.0: no wind-up from the temporary hub target
         step = self.positional_pi.step(
             error=error,
             current_setpoint=current_setpoint,
@@ -740,6 +758,25 @@ class AdaptiveController:
             "priority": "medium",
             "controller": "heating",
         }
+
+    @staticmethod
+    def _hub_price_shift(inputs: CycleInputs) -> float:
+        """Return the hub's price shift of the room target, 0 below HUB_PRICE_SHIFT_MIN_C (0.12.0)."""
+        shift = float(inputs.price_shift_c)
+        if not math.isfinite(shift) or abs(shift) < HUB_PRICE_SHIFT_MIN_C:
+            return 0.0
+        return shift
+
+    def _shifted_room_target(self, desired: float, hub_shift: float) -> float:
+        """Room target incl. the price/COP shift; the hub shift is not summed with it (0.12.0).
+
+        ``desired`` already contains the hub shift: it is taken out and the larger of the two
+        shifts by magnitude put back. Without a hub shift this is the TS ``desired + shift``.
+        """
+        s = self.state
+        if not hub_shift:
+            return desired + s.last_target_shift
+        return desired - hub_shift + combine_target_shifts(s.last_target_shift, hub_shift)
 
     def _positional_recommendation(self, basis: CurveBasis, correction: float) -> float:
         self.state.last_raw_recommendation = basis["value"] + correction
@@ -776,6 +813,10 @@ class AdaptiveController:
                     "integralHold": step["holdReason"] if step else None,
                     "targetShift": js_fixed_number(self.state.last_target_shift, 2),
                     "feedforward": js_fixed_number(self.state.last_feedforward, 2),
+                    # 0.12.0 addition (None = no hub price shift)
+                    "hubPriceShift": js_fixed_number(self.state.last_hub_price_shift, 2)
+                    if self.state.last_hub_price_shift
+                    else None,
                 }
             )
         return result
@@ -921,10 +962,12 @@ class AdaptiveController:
         self._record_indoor_temp(indoor)
 
         # ADR-065 D6: positional coast is relative to basis + PI output, without step limit
+        hub_shift = self._hub_price_shift(inputs) if positional else 0.0
+        s.last_hub_price_shift = hub_shift
         coast_reference = (
             basis["value"]
             + s.last_feedforward
-            + self.positional_pi.output(desired + s.last_target_shift - indoor)
+            + self.positional_pi.output(self._shifted_room_target(desired, hub_shift) - indoor)
             if basis
             else setpoint
         )
@@ -1058,9 +1101,14 @@ class AdaptiveController:
             s.last_target_shift = limit_target_shift(
                 room_target_shift(optimizers["breakdown"]), s.last_target_shift, CONTROL_INTERVAL_MS
             )
-            s.last_feedforward = basis_feedforward(s.last_target_shift, basis, self._app_curve())
+            shift = (
+                combine_target_shifts(s.last_target_shift, hub_shift)
+                if hub_shift
+                else s.last_target_shift
+            )
+            s.last_feedforward = basis_feedforward(shift, basis, self._app_curve())
             heating_action = self._positional_heating_action(
-                desired + s.last_target_shift - indoor, setpoint, inputs
+                self._shifted_room_target(desired, hub_shift) - indoor, setpoint, inputs
             )
             self._record_autotune(basis, inputs, now_ms)
         combined = self.decision_maker.combine_actions_with_thermal(
@@ -1076,9 +1124,17 @@ class AdaptiveController:
             combined["finalAdjustment"] += (
                 s.last_feedforward - breakdown["efficiency"] - breakdown["cost"]
             )
+            hub_text = ""
+            if s.last_hub_price_shift:
+                hub_shift_sign = "+" if s.last_hub_price_shift > 0 else ""
+                hub_kind = "cheap-rate" if s.last_hub_price_shift > 0 else "expensive-rate"
+                hub_text = (
+                    f"hub {hub_kind} {hub_shift_sign}"
+                    f"{js_to_fixed(s.last_hub_price_shift, 2)}°C (integral held), "
+                )
             combined["reasoning"].append(
                 f"Room target shift (price/COP): {js_to_fixed(s.last_target_shift, 2)}°C, "
-                f"basis follows {js_to_fixed(s.last_feedforward, 2)}°C"
+                f"{hub_text}basis follows {js_to_fixed(s.last_feedforward, 2)}°C"
             )
         if wind_correction > 0:
             combined["finalAdjustment"] += wind_correction
@@ -1152,6 +1208,7 @@ class AdaptiveController:
             or basis["source"] != "app_curve"
             or abs(s.last_target_shift) >= AUTOTUNE_SHIFT_EPSILON
             or inputs.hub_offset != 0
+            or s.last_hub_price_shift != 0
         ):
             return
         self.autotune.record(now_ms, step["i"], inputs.outdoor_temp)
@@ -1255,6 +1312,7 @@ class AdaptiveController:
             return
         self.positional_pi.reset()
         s.last_target_shift = 0
+        s.last_hub_price_shift = 0
         recommended = self._positional_recommendation(basis, 0)
         result.recommended_setpoint = recommended
         s.simulated_target_temp = recommended

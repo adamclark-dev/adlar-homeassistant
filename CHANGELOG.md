@@ -4,6 +4,37 @@ All notable changes to this integration are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] - 2026-12-05
+
+### Added
+
+- **Load shifting (heating hub, price-aware heating).** Price levels follow the price source's
+  own resolution: Octopus half-hour rates are no longer averaged per clock hour, so on
+  Intelligent Go the cheap period is exactly 23:30–05:30 (before, 23:00–23:30 and 05:30–06:00
+  counted as cheap and were heated at the peak rate). New `price_slots` on the smart manager;
+  sources with hourly prices behave as before.
+- The hub sends its weighted price adjustment to adaptive control as a target shift
+  (`price_shift_c`): in the positional modes the water setpoint rises at once through the basis
+  feed-forward and the PI integral is held (new hold reason `price_shift`), so a cheap-rate boost
+  no longer winds up the integral and overheats the house in the morning. With the price
+  optimizer on, the larger of the two shifts is used, never their sum.
+- *Comfort dip in expensive hours* (`price_comfort_dip_c`, 0–1 °C, default 0 = off): comfort
+  rooms may drop in expensive periods, never below their eco temperature and never during
+  boost, pre-heat or an override.
+- **Octopus Intelligent dispatch** (`dispatch_entity`: automatic, none or an entity): while the
+  Octopus Energy `binary_sensor.*_intelligent_dispatching` entity is on the price level is
+  *cheap* (source `dispatch`); its planned dispatches count as cheap for pre-heat.
+- Hub status `price` has `source` (`tariff` / `dispatch`), `boost_c`, `until` and
+  `dispatch_entity`; the house card shows *Storing heat (cheap rate) until HH:MM* or
+  *Octopus dispatch: cheap until HH:MM*.
+
+### Changed
+
+- *Cheap-hour boost* (`price_preheat_c`) goes up to 2.0 °C (was 1.0); a room is raised to at
+  most comfort + the boost. The default stays 0.5 °C; 1.0–1.5 °C suits heavy houses.
+- The hub re-evaluates exactly when the price level changes (e.g. at 23:30).
+- Hub Store version 7 (no data change; the new settings take their defaults).
+
 ## [0.11.0] - 2026-12-05
 
 ### Added

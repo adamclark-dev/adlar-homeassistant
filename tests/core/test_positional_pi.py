@@ -236,3 +236,23 @@ def test_diy_curve_to_app_curve() -> None:
     assert ppi.diy_curve_to_app_curve(0.2, 30) is None
     assert ppi.diy_curve_to_app_curve(-1, 70) is None
     assert ppi.diy_curve_to_app_curve(math.nan, 40) is None
+
+
+def test_combine_target_shifts_takes_larger_magnitude() -> None:
+    """0.12.0: price optimizer and hub price shift are never summed."""
+    assert ppi.combine_target_shifts(0.4, 1.0) == 1.0
+    assert ppi.combine_target_shifts(0.8, 0.5) == 0.8
+    assert ppi.combine_target_shifts(-1.2, 1.0) == -1.2
+    assert ppi.combine_target_shifts(0.5, 0.5) == 0.5
+    assert ppi.combine_target_shifts(0.3, 0.0) == 0.3
+    assert ppi.combine_target_shifts(0.3, math.nan) == 0.3
+    assert ppi.combine_target_shifts(math.nan, 0.6) == 0.6
+
+
+def test_price_shift_pause_holds_integral() -> None:
+    """The hub price shift pause holds the integral; P still acts on the full error."""
+    pi = ppi.PositionalPIController(3, 3)
+    step = _step(pi, 1.0, pause="price_shift")
+    assert step["holdReason"] == "price_shift"
+    assert step["integrated"] is False
+    assert (step["p"], step["i"], step["u"]) == (3.0, 0, 3.0)
